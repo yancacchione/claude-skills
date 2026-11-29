@@ -13486,6 +13486,156 @@ function Dot({ index, activeIndex }: {
 
 ---
 
+## 3D Flip Card (Reanimated 3)
+
+The question-reveal / flashcard pattern: tap a card to flip it and show the back face. Uses two stacked `Animated.View` layers with `backfaceVisibility: 'hidden'` and `rotateY` driven by a shared value. No library needed beyond Reanimated 3.
+
+**Key mechanics:**
+- Front face: `rotateY` goes `0deg → 180deg` (disappears mid-flip)
+- Back face: `rotateY` starts at `180deg`, goes `180deg → 360deg` (appears mid-flip)
+- `backfaceVisibility: 'hidden'` hides each face when it's rotated past 90°
+- `perspective` must be set on the **outer wrapper** (not on the face) for RN 3D to render correctly
+
+```tsx
+import Animated, {
+  useSharedValue, useAnimatedStyle, withSpring,
+  interpolate, Extrapolation,
+} from 'react-native-reanimated'
+import { Pressable, StyleSheet, View } from 'react-native'
+
+const SPRING = { damping: 18, stiffness: 300 } as const  // confident, not bouncy
+// Contemplative variant: { damping: 22, stiffness: 180 } — slower, more deliberate
+
+function FlipCard({
+  front,
+  back,
+  width = 320,
+  height = 200,
+}: {
+  front: React.ReactNode
+  back: React.ReactNode
+  width?: number
+  height?: number
+}) {
+  const rotation = useSharedValue(0)  // 0 = front showing, 1 = back showing
+
+  const frontStyle = useAnimatedStyle(() => {
+    const rotateY = interpolate(rotation.value, [0, 1], [0, 180], Extrapolation.CLAMP)
+    return {
+      transform: [{ rotateY: `${rotateY}deg` }],
+      backfaceVisibility: 'hidden',
+    }
+  })
+
+  const backStyle = useAnimatedStyle(() => {
+    const rotateY = interpolate(rotation.value, [0, 1], [180, 360], Extrapolation.CLAMP)
+    return {
+      transform: [{ rotateY: `${rotateY}deg` }],
+      backfaceVisibility: 'hidden',
+    }
+  })
+
+  const flip = () => {
+    rotation.value = withSpring(rotation.value === 0 ? 1 : 0, SPRING)
+  }
+
+  return (
+    <Pressable onPress={flip}>
+      {/* perspective on the outer wrapper — required for RN 3D */}
+      <View style={[styles.wrapper, { width, height, perspective: 1000 }]}>
+        <Animated.View style={[StyleSheet.absoluteFill, styles.face, frontStyle]}>
+          {front}
+        </Animated.View>
+        <Animated.View style={[StyleSheet.absoluteFill, styles.face, backStyle]}>
+          {back}
+        </Animated.View>
+      </View>
+    </Pressable>
+  )
+}
+
+const styles = StyleSheet.create({
+  wrapper: {
+    position: 'relative',
+  },
+  face: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    // Each face must have a background — without it, the hidden face bleeds through
+    backgroundColor: '#1a1a1a',
+  },
+})
+```
+
+**Usage:**
+```tsx
+<FlipCard
+  front={<QuestionFace question={q} />}
+  back={<AnswerFace answer={q.answer} />}
+/>
+```
+
+### Variants
+
+**Horizontal vs vertical flip** — change the axis:
+```tsx
+// Vertical flip (flip up like a page turn)
+const frontStyle = useAnimatedStyle(() => ({
+  transform: [{ rotateX: `${interpolate(rotation.value, [0, 1], [0, 180])}deg` }],
+  backfaceVisibility: 'hidden',
+}))
+const backStyle = useAnimatedStyle(() => ({
+  transform: [{ rotateX: `${interpolate(rotation.value, [0, 1], [180, 360])}deg` }],
+  backfaceVisibility: 'hidden',
+}))
+```
+
+**Flip with haptic on reveal:**
+```tsx
+import * as Haptics from 'expo-haptics'
+
+const flip = () => {
+  const target = rotation.value === 0 ? 1 : 0
+  rotation.value = withSpring(target, SPRING, (finished) => {
+    if (finished && target === 1) {
+      // Haptic fires when the back face is fully revealed
+      runOnJS(Haptics.impactAsync)(Haptics.ImpactFeedbackStyle.Light)
+    }
+  })
+}
+```
+
+**Programmatic flip from outside the component (ref pattern):**
+```tsx
+import { useImperativeHandle, forwardRef } from 'react'
+
+type FlipCardRef = { flip: () => void }
+
+const FlipCard = forwardRef<FlipCardRef, FlipCardProps>(({ front, back, width, height }, ref) => {
+  const rotation = useSharedValue(0)
+
+  useImperativeHandle(ref, () => ({
+    flip: () => { rotation.value = withSpring(rotation.value === 0 ? 1 : 0, SPRING) },
+  }))
+
+  // ... rest of component
+})
+
+// Usage: const cardRef = useRef<FlipCardRef>(null); cardRef.current?.flip()
+```
+
+### Rules
+
+- **`backfaceVisibility: 'hidden'` on the face, NOT the wrapper** — if set on the wrapper, both faces hide simultaneously and you see nothing.
+- **`perspective` on the outer wrapper** — in React Native, perspective is applied via `transform: [{ perspective: 1000 }]` or the `perspective` style prop. Without it, the rotation looks flat (2D slide) instead of 3D.
+- **1000px is the standard perspective value** — lower (500px) = more dramatic; higher (1500px) = subtler depth. For contemplative cards at close viewing distance, 800–1000px reads naturally.
+- **Both faces need a background color** — a transparent face lets the other face render through. Set `backgroundColor` on each `styles.face`.
+- **Card height must be fixed** — the front and back share the same `Pressable` footprint. Use `useWindowDimensions` for full-width cards.
+- **Don't animate `borderRadius` on the faces** — it re-triggers layout. Set it once in `StyleSheet`.
+- **For contemplative use (question → answer reveal)**: slow the spring: `{ damping: 22, stiffness: 180 }` and add a 100ms `withDelay` on the back face reveal to let the transition feel deliberate, not reactive.
+
+---
+
 When building an animation, always:
 1. State which library/approach and why (one sentence)
 2. Show the complete, copy-pasteable code (no placeholders)
