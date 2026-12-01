@@ -13636,6 +13636,150 @@ const FlipCard = forwardRef<FlipCardRef, FlipCardProps>(({ front, back, width, h
 
 ---
 
+## Animated Presence / Status Indicator (Reanimated 3)
+
+A pulsing glow dot for "online", "recording", "live", or "new" state — terminal-aesthetic, no libraries beyond Reanimated 3. The pulse is a ring that expands and fades out from the dot's center, like a ripple. Two variants: single-pulse on change, continuous-pulse while active.
+
+```tsx
+import Animated, {
+  useSharedValue, useAnimatedStyle,
+  withTiming, withSequence, withRepeat,
+  Easing, cancelAnimation, useEffect,
+} from 'react-native-reanimated'
+import { View, StyleSheet } from 'react-native'
+
+type PresenceStatus = 'online' | 'offline' | 'recording'
+
+const STATUS_COLOR: Record<PresenceStatus, string> = {
+  online:    '#4ade80',  // green — calm presence
+  offline:   '#52525b',  // zinc — no glow
+  recording: '#f87171',  // red — active state
+}
+
+interface StatusDotProps {
+  status: PresenceStatus
+  size?: number
+}
+
+export function StatusDot({ status, size = 8 }: StatusDotProps) {
+  const color = STATUS_COLOR[status]
+  const ringScale   = useSharedValue(1)
+  const ringOpacity = useSharedValue(0)
+
+  useEffect(() => {
+    if (status === 'offline') {
+      cancelAnimation(ringScale)
+      cancelAnimation(ringOpacity)
+      ringScale.value   = 1
+      ringOpacity.value = 0
+      return
+    }
+
+    // Ring expands from 1× to 2.8× and fades — 1.6s cycle
+    ringScale.value = withRepeat(
+      withSequence(
+        withTiming(2.8, { duration: 1200, easing: Easing.out(Easing.quad) }),
+        withTiming(1,   { duration: 0 }),
+      ),
+      -1,
+      false,
+    )
+    ringOpacity.value = withRepeat(
+      withSequence(
+        withTiming(0.5, { duration: 200, easing: Easing.out(Easing.quad) }),
+        withTiming(0,   { duration: 1000, easing: Easing.in(Easing.quad) }),
+        withTiming(0,   { duration: 0 }),
+      ),
+      -1,
+      false,
+    )
+  }, [status])
+
+  const ringStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: ringScale.value }],
+    opacity:   ringOpacity.value,
+  }))
+
+  return (
+    <View style={[styles.container, { width: size, height: size }]}>
+      <Animated.View
+        style={[
+          StyleSheet.absoluteFill,
+          styles.ring,
+          { borderColor: color, borderRadius: size / 2 },
+          ringStyle,
+        ]}
+      />
+      <View style={[styles.dot, { width: size, height: size, borderRadius: size / 2, backgroundColor: color }]} />
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  container: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  ring:      { position: 'absolute', borderWidth: 1.5 },
+  dot:       {},
+})
+```
+
+**Usage:**
+```tsx
+<StatusDot status="online" size={8} />
+<StatusDot status="recording" size={10} />
+<StatusDot status="offline" size={8} />
+```
+
+### Single-pulse on mount (notification dot — fires once to draw attention)
+
+```tsx
+function NotificationDot({ count }: { count: number }) {
+  const scale  = useSharedValue(0)
+  const ringS  = useSharedValue(1)
+  const ringO  = useSharedValue(0)
+
+  useEffect(() => {
+    if (count === 0) { scale.value = withTiming(0, { duration: 150 }); return }
+
+    // Pop in
+    scale.value = withSequence(
+      withTiming(1.3, { duration: 180, easing: Easing.out(Easing.back(2)) }),
+      withTiming(1,   { duration: 100 }),
+    )
+    // Single ring pulse to draw the eye
+    ringS.value = withSequence(withTiming(2.5, { duration: 500 }), withTiming(1, { duration: 0 }))
+    ringO.value = withSequence(
+      withTiming(0.6, { duration: 100 }),
+      withTiming(0,   { duration: 400 }),
+    )
+  }, [count])
+
+  const dotStyle  = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }))
+  const ringStyle = useAnimatedStyle(() => ({ transform: [{ scale: ringS.value }], opacity: ringO.value }))
+
+  if (count === 0) return null
+  return (
+    <View style={{ position: 'relative', alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View style={[{ width: 18, height: 18, borderRadius: 9, position: 'absolute', borderWidth: 1.5, borderColor: '#f87171' }, ringStyle]} />
+      <Animated.View style={[{ width: 18, height: 18, borderRadius: 9, backgroundColor: '#f87171', alignItems: 'center', justifyContent: 'center' }, dotStyle]}>
+        <Animated.Text style={{ color: '#fff', fontSize: 10, fontFamily: 'JetBrainsMono', fontVariationSettings: "'wght' 600" }}>
+          {count > 9 ? '9+' : count}
+        </Animated.Text>
+      </Animated.View>
+    </View>
+  )
+}
+```
+
+### Rules
+
+- **Ring border, not fill** — an expanding ring reads as a ripple/pulse. An expanding filled circle looks like a scale bug.
+- **`cancelAnimation` on status change to `offline`** — otherwise the ring keeps pulsing in a "stopped" state.
+- **Dot size 6–10pt** — smaller than 6 is invisible at distance; larger than 10 competes with the content it's decorating.
+- **Pulse period: 1.4–2s** — faster feels urgent (use for `recording`/`error`), slower feels ambient (use for `online`/`syncing`).
+- **Never animate `backgroundColor` for the status color change** — it re-paints. Keep color static per status; mount/unmount handles the transition visually.
+
+---
+
 When building an animation, always:
 1. State which library/approach and why (one sentence)
 2. Show the complete, copy-pasteable code (no placeholders)

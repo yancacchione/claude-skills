@@ -480,6 +480,116 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=eyJ...
 
 ---
 
+## Database Functions — `rpc()`
+
+Call Postgres functions from the client. Use when you need a transaction, complex logic that shouldn't run in JS, or a computed result that isn't a simple `SELECT`.
+
+```sql
+-- supabase/migrations/[timestamp]_add_toggle_bookmark.sql
+CREATE OR REPLACE FUNCTION toggle_bookmark(p_book_id uuid, p_user_id uuid)
+RETURNS json
+LANGUAGE plpgsql
+SECURITY DEFINER  -- runs as the function owner, bypasses RLS for internal logic
+AS $$
+DECLARE
+  existing_id uuid;
+BEGIN
+  SELECT id INTO existing_id FROM bookmarks
+    WHERE book_id = p_book_id AND user_id = p_user_id;
+
+  IF existing_id IS NOT NULL THEN
+    DELETE FROM bookmarks WHERE id = existing_id;
+    RETURN json_build_object('bookmarked', false);
+  ELSE
+    INSERT INTO bookmarks (book_id, user_id) VALUES (p_book_id, p_user_id);
+    RETURN json_build_object('bookmarked', true);
+  END IF;
+END;
+$$;
+```
+
+```ts
+// Client call — matches the function name exactly
+const { data, error } = await supabase.rpc('toggle_bookmark', {
+  p_book_id: bookId,
+  p_user_id: userId,
+})
+// data = { bookmarked: true } or { bookmarked: false }
+```
+
+**When to use `rpc()` over client queries:**
+- Multi-step operations that must be atomic (insert + decrement count)
+- Computed aggregates cheaper in SQL than fetching rows to JS
+- Security: logic that shouldn't be visible in client code
+- Avoid round-trips: combine what would be 2–3 queries into one
+
+---
+
+## Optimistic Updates
+
+Update the UI immediately; roll back on error. Never wait for the server for state the user just explicitly changed.
+
+```tsx
+// hooks/useBookmarks.ts — Expo / React Native pattern
+import { useState, useCallback } from 'react'
+import { supabase } from '@/lib/supabase'
+
+export function useBookmarks(initialBookmarks: string[]) {
+  const [bookmarked, setBookmarked] = useState(new Set(initialBookmarks))
+
+  const toggle = useCallback(async (bookId: string, userId: string) => {
+    const wasBookmarked = bookmarked.has(bookId)
+
+    // 1. Update UI immediately
+    setBookmarked(prev => {
+      const next = new Set(prev)
+      wasBookmarked ? next.delete(bookId) : next.add(bookId)
+      return next
+    })
+
+    // 2. Persist — rollback on failure
+    const { error } = await supabase.rpc('toggle_bookmark', {
+      p_book_id: bookId,
+      p_user_id: userId,
+    })
+
+    if (error) {
+      setBookmarked(prev => {
+        const next = new Set(prev)
+        wasBookmarked ? next.add(bookId) : next.delete(bookId)
+        return next
+      })
+      console.error('[bookmark]', error.message)
+    }
+  }, [bookmarked])
+
+  return { bookmarked, toggle }
+}
+```
+
+**Next.js / Server Action version with `useOptimistic` (React 19 / Next.js 15):**
+```tsx
+'use client'
+import { useOptimistic, useTransition } from 'react'
+import { toggleBookmark } from '@/actions/bookmarks'
+
+function BookmarkButton({ bookId, userId, initialBookmarked }: Props) {
+  const [optimisticBookmarked, setOptimistic] = useOptimistic(initialBookmarked)
+  const [, startTransition] = useTransition()
+
+  const handlePress = () => {
+    startTransition(async () => {
+      setOptimistic(v => !v)       // immediate UI update
+      await toggleBookmark(bookId, userId)  // on error, React reverts
+    })
+  }
+
+  return <BookmarkIcon filled={optimisticBookmarked} onPress={handlePress} />
+}
+```
+
+---
+
 ## Checklist
 
 - [ ] Service role key has no `NEXT_PUBLIC_` prefix and is never imported in a `'use client'` file

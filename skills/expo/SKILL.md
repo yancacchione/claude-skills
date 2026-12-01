@@ -559,6 +559,165 @@ Access in app: `process.env.EXPO_PUBLIC_*` — bundled at build time. Only `EXPO
 
 ---
 
+## Screen Lifecycle — `useFocusEffect`
+
+React effects run once on mount. Screens in Expo Router stay mounted in the background, so `useEffect` does **not** re-run when a user navigates back. Use `useFocusEffect` to refresh data, restart animations, or cancel them when the screen loses focus.
+
+```tsx
+import { useFocusEffect } from 'expo-router'
+import { useCallback } from 'react'
+import { supabase } from '@/lib/supabase'
+
+function LibraryScreen() {
+  const [books, setBooks] = useState<Book[]>([])
+
+  // Runs every time this screen comes into focus (mount + back navigation)
+  useFocusEffect(useCallback(() => {
+    let active = true
+    supabase.from('books').select('*').order('created_at', { ascending: false })
+      .then(({ data }) => { if (active && data) setBooks(data) })
+    return () => { active = false }  // cleanup prevents stale setState on fast nav
+  }, []))
+
+  return <BookList books={books} />
+}
+```
+
+Rule of thumb:
+- `useEffect` → one-time setup (subscriptions, timers that persist across nav)
+- `useFocusEffect` → data that may have changed while this screen was hidden
+
+```tsx
+// Cancel an animation loop when the screen loses focus
+useFocusEffect(useCallback(() => {
+  const sv = useSharedValue(0)
+  sv.value = withRepeat(withTiming(1, { duration: 2000 }), -1, true)
+  return () => { cancelAnimation(sv) }
+}, []))
+```
+
+`useIsFocused` — read focus state reactively (useful for conditional rendering, not lifecycle side effects):
+```tsx
+import { useIsFocused } from '@react-navigation/native'
+
+function RecordButton() {
+  const focused = useIsFocused()
+  if (!focused) return null  // stop camera preview when screen loses focus
+  return <Camera />
+}
+```
+
+---
+
+## Push Notifications (`expo-notifications`)
+
+```bash
+npx expo install expo-notifications expo-device expo-constants
+```
+
+**Permission + token request (call once at app startup):**
+
+```tsx
+// lib/notifications.ts
+import * as Notifications from 'expo-notifications'
+import * as Device from 'expo-device'
+import Constants from 'expo-constants'
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: false,
+    shouldSetBadge: true,
+  }),
+})
+
+export async function registerForPushNotificationsAsync(): Promise<string | null> {
+  if (!Device.isDevice) return null  // simulators don't get push tokens
+
+  const { status: existing } = await Notifications.getPermissionsAsync()
+  const { status } = existing === 'granted'
+    ? { status: existing }
+    : await Notifications.requestPermissionsAsync()
+
+  if (status !== 'granted') return null
+
+  const token = await Notifications.getExpoPushTokenAsync({
+    projectId: Constants.expoConfig?.extra?.eas?.projectId,
+  })
+  return token.data  // 'ExponentPushToken[...]'
+}
+```
+
+**Register and store in Supabase on login:**
+
+```tsx
+// In your auth success handler:
+const token = await registerForPushNotificationsAsync()
+if (token && user) {
+  await supabase.from('profiles').update({ push_token: token }).eq('id', user.id)
+}
+```
+
+**Receive notifications in-app:**
+
+```tsx
+// app/_layout.tsx — set up listeners at root
+import * as Notifications from 'expo-notifications'
+import { useEffect, useRef } from 'react'
+import { router } from 'expo-router'
+
+export default function RootLayout() {
+  const notifListener = useRef<Notifications.EventSubscription>()
+  const responseListener = useRef<Notifications.EventSubscription>()
+
+  useEffect(() => {
+    // Fires while app is foregrounded
+    notifListener.current = Notifications.addNotificationReceivedListener(notif => {
+      console.log('received:', notif)
+    })
+
+    // Fires when user taps the notification
+    responseListener.current = Notifications.addNotificationResponseReceivedListener(response => {
+      const data = response.notification.request.content.data
+      if (data?.route) router.push(data.route as string)  // deep link on tap
+    })
+
+    return () => {
+      notifListener.current?.remove()
+      responseListener.current?.remove()
+    }
+  }, [])
+
+  // ... rest of layout
+}
+```
+
+**Send a push via Expo's API (from a Supabase Edge Function):**
+
+```ts
+// supabase/functions/notify/index.ts
+import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+
+serve(async (req) => {
+  const { to, title, body, data } = await req.json()
+  const res = await fetch('https://exp.host/--/api/v2/push/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to, title, body, data, sound: 'default' }),
+  })
+  return new Response(await res.text(), { headers: { 'Content-Type': 'application/json' } })
+})
+```
+
+| Gotcha | Fix |
+|--------|-----|
+| Token returns null on simulator | Use a real device or Expo Go on device |
+| Notification doesn't appear in foreground | Set `shouldShowAlert: true` in `setNotificationHandler` |
+| `projectId` undefined | Add `extra: { eas: { projectId: 'your-id' } }` to `app.json` |
+| Token changes after reinstall | Store `push_token` in a column, re-upsert on each login |
+
+---
+
 ## Common Gotchas
 
 | Issue | Fix |
