@@ -589,11 +589,19 @@ Rule of thumb:
 
 ```tsx
 // Cancel an animation loop when the screen loses focus
-useFocusEffect(useCallback(() => {
-  const sv = useSharedValue(0)
-  sv.value = withRepeat(withTiming(1, { duration: 2000 }), -1, true)
-  return () => { cancelAnimation(sv) }
-}, []))
+// ⚠️ useSharedValue must be called at component level — NOT inside the callback.
+// Inside a callback it creates a new shared value on every focus → leaks memory and
+// cancels the wrong ref.
+function AnimatedScreen() {
+  const sv = useSharedValue(0)  // stable ref, created once
+
+  useFocusEffect(useCallback(() => {
+    sv.value = withRepeat(withTiming(1, { duration: 2000 }), -1, true)
+    return () => { cancelAnimation(sv) }
+  }, [sv]))
+
+  // ...
+}
 ```
 
 `useIsFocused` — read focus state reactively (useful for conditional rendering, not lifecycle side effects):
@@ -696,9 +704,8 @@ export default function RootLayout() {
 
 ```ts
 // supabase/functions/notify/index.ts
-import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-
-serve(async (req) => {
+// Deno.serve replaces the deprecated `serve` import from deno.land/std
+Deno.serve(async (req) => {
   const { to, title, body, data } = await req.json()
   const res = await fetch('https://exp.host/--/api/v2/push/send', {
     method: 'POST',

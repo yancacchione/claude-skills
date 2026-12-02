@@ -430,10 +430,11 @@ useEffect(() => {
 
 ```ts
 // supabase/functions/process-upload/index.ts
-import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+// Use npm: imports + Deno.serve (Supabase runtime v2+, Deno 1.35+)
+// Never import serve from deno.land/std — that pattern is deprecated.
+import { createClient } from 'npm:@supabase/supabase-js@2'
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
@@ -448,9 +449,61 @@ serve(async (req) => {
 
 Deploy: `supabase functions deploy process-upload`
 
-Call from Next.js:
+Call from Next.js or Expo:
 ```ts
 await supabase.functions.invoke('process-upload', { body: { bookId } })
+```
+
+**CORS for browser clients** — add to every Edge Function that a web client calls:
+```ts
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+  // ... handler
+  return new Response(JSON.stringify(result), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+})
+```
+
+---
+
+## Migrations
+
+Schema changes go in `supabase/migrations/`. Never edit migrations that have already been applied — add a new one.
+
+```bash
+# Create a new migration file
+supabase migration new add_bookmarks_table
+
+# Apply migrations to your linked remote project
+supabase db push
+
+# Reset local dev DB and replay all migrations
+supabase db reset
+
+# Pull remote schema changes into a migration file (when you edited via the dashboard)
+supabase db pull
+```
+
+Migration file naming: `supabase/migrations/YYYYMMDDHHMMSS_description.sql`
+
+```sql
+-- supabase/migrations/20240601120000_add_bookmarks.sql
+CREATE TABLE bookmarks (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  created_at timestamptz DEFAULT now(),
+  UNIQUE(user_id, book_id)
+);
+
+ALTER TABLE bookmarks ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "users_own_bookmarks" ON bookmarks
+  FOR ALL USING (auth.uid() = user_id);
 ```
 
 ---
