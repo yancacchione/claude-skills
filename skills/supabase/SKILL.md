@@ -406,23 +406,101 @@ SELECT * FROM books;
 
 ## Realtime Subscriptions (Expo / React)
 
+**postgres_changes — INSERT, UPDATE, DELETE:**
+
 ```ts
-// Subscribe to INSERT events on a table (e.g. new prompts in a feed)
 useEffect(() => {
   const channel = supabase
-    .channel('new-prompts')
-    .on(
-      'postgres_changes',
+    .channel('prompts-realtime')
+    // INSERT — new item arrives
+    .on('postgres_changes',
       { event: 'INSERT', schema: 'public', table: 'prompts', filter: `user_id=eq.${userId}` },
       (payload) => {
         setPrompts(prev => [payload.new as Prompt, ...prev])
+      }
+    )
+    // UPDATE — item was edited (payload.old + payload.new)
+    .on('postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'prompts', filter: `user_id=eq.${userId}` },
+      (payload) => {
+        setPrompts(prev => prev.map(p => p.id === (payload.new as Prompt).id ? payload.new as Prompt : p))
+      }
+    )
+    // DELETE — item was removed (payload.old has the row; payload.new is empty)
+    .on('postgres_changes',
+      { event: 'DELETE', schema: 'public', table: 'prompts' },
+      (payload) => {
+        setPrompts(prev => prev.filter(p => p.id !== (payload.old as { id: string }).id))
       }
     )
     .subscribe()
 
   return () => { supabase.removeChannel(channel) }
 }, [userId])
+// Note: DELETE payload.old only contains id by default (the primary key).
+// To receive the full deleted row in payload.old, enable "Replica Identity FULL" on the table:
+// ALTER TABLE prompts REPLICA IDENTITY FULL;
+// Use sparingly — it increases WAL size for high-write tables.
 ```
+
+**Presence — track who is online in a shared context:**
+
+Useful for collaborative features, "X is typing", or showing co-users on a shared screen (e.g. two users curating a joint question library).
+
+```ts
+// Each user tracks themselves; everyone in the same channel syncs state
+useEffect(() => {
+  const channel = supabase.channel(`library:${libraryId}`, {
+    config: { presence: { key: userId } },
+  })
+
+  channel
+    .on('presence', { event: 'sync' }, () => {
+      // Full presence state whenever anyone joins/leaves
+      const state = channel.presenceState<{ user_id: string; avatar_url: string }>()
+      const users = Object.values(state).flat()
+      setOnlineUsers(users)
+    })
+    .subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        // Announce this user's presence
+        await channel.track({
+          user_id: userId,
+          avatar_url: user.avatar_url,
+          online_at: new Date().toISOString(),
+        })
+      }
+    })
+
+  return () => {
+    channel.untrack()
+    supabase.removeChannel(channel)
+  }
+}, [libraryId, userId])
+```
+
+**Broadcast — custom events without DB writes (ephemeral signals):**
+
+```ts
+// Useful for: "user is typing", cursor position, emoji reactions, transient state
+const channel = supabase.channel(`session:${sessionId}`)
+
+// Send a signal to all other subscribers
+await channel.send({
+  type: 'broadcast',
+  event: 'typing',
+  payload: { user_id: userId },
+})
+
+// Receive
+channel.on('broadcast', { event: 'typing' }, (payload) => {
+  setTypingUsers(prev => [...new Set([...prev, payload.user_id])])
+})
+```
+
+Presence vs Broadcast:
+- **Presence**: persistent while subscribed — full state sync on every join/leave. Use for "who is here."
+- **Broadcast**: fire-and-forget ephemeral events — no state, no history. Use for transient signals.
 
 ---
 
@@ -505,6 +583,102 @@ ALTER TABLE bookmarks ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "users_own_bookmarks" ON bookmarks
   FOR ALL USING (auth.uid() = user_id);
 ```
+
+---
+
+## pgvector — Semantic Search & Embeddings
+
+Useful for Motamo question similarity, deduplication, and "find related prompts."
+
+**Enable the extension:**
+```sql
+-- In a migration file
+create extension if not exists vector with schema extensions;
+```
+
+**Add an embedding column:**
+```sql
+alter table questions
+  add column embedding vector(1536); -- 1536 for text-embedding-3-small / ada-002
+
+-- Index for fast approximate nearest-neighbor search
+create index on questions using ivfflat (embedding vector_cosine_ops)
+  with (lists = 100); -- lists ≈ sqrt(row_count); tune for your dataset
+```
+
+**Generate embeddings (Edge Function):**
+```ts
+// supabase/functions/embed-question/index.ts
+import { createClient } from 'jsr:@supabase/supabase-js@2'
+
+Deno.serve(async (req) => {
+  const { id, text } = await req.json()
+
+  // Call OpenAI embeddings API
+  const res = await fetch('https://api.openai.com/v1/embeddings', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${Deno.env.get('OPENAI_API_KEY')}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'text-embedding-3-small', input: text }),
+  })
+  const { data } = await res.json()
+  const embedding = data[0].embedding
+
+  const supabase = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  )
+  await supabase.from('questions').update({ embedding }).eq('id', id)
+
+  return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json' } })
+})
+```
+
+**RPC for similarity search (SQL function):**
+```sql
+-- supabase/migrations/20240101_match_questions.sql
+create or replace function match_questions(
+  query_embedding vector(1536),
+  match_threshold  float    default 0.75,
+  match_count      int      default 10
+)
+returns table (
+  id          uuid,
+  content     text,
+  similarity  float
+)
+language sql stable
+as $$
+  select
+    id,
+    content,
+    1 - (embedding <=> query_embedding) as similarity
+  from questions
+  where 1 - (embedding <=> query_embedding) > match_threshold
+  order by embedding <=> query_embedding  -- <=> is cosine distance
+  limit match_count;
+$$;
+```
+
+**Call from client:**
+```ts
+// 1. Get embedding for the search query (call Edge Function or server action)
+const { data: embeddingData } = await supabase.functions.invoke('embed-question', {
+  body: { text: searchQuery },
+})
+
+// 2. Run similarity search via rpc()
+const { data: matches } = await supabase.rpc('match_questions', {
+  query_embedding: embeddingData.embedding,
+  match_threshold: 0.78,
+  match_count: 5,
+})
+// matches: Array<{ id, content, similarity }>
+```
+
+Operators:
+- `<=>` cosine distance (most common for text; normalise first)
+- `<->` L2 / Euclidean distance
+- `<#>` inner product (negate result for similarity)
 
 ---
 

@@ -559,6 +559,76 @@ Access in app: `process.env.EXPO_PUBLIC_*` — bundled at build time. Only `EXPO
 
 ---
 
+## Secure Storage — `expo-secure-store`
+
+AsyncStorage is unencrypted — use `expo-secure-store` for anything sensitive: auth refresh tokens, API keys, user secrets. Backed by iOS Keychain and Android EncryptedSharedPreferences.
+
+```bash
+npx expo install expo-secure-store
+```
+
+```ts
+// lib/secure.ts — typed wrappers for the common operations
+import * as SecureStore from 'expo-secure-store'
+
+export const Secure = {
+  set: (key: string, value: string) => SecureStore.setItemAsync(key, value),
+  get: (key: string) => SecureStore.getItemAsync(key),
+  delete: (key: string) => SecureStore.deleteItemAsync(key),
+}
+```
+
+**Replace AsyncStorage for Supabase session tokens** — the Supabase client's `auth.storage` option accepts any storage adapter; swap it for SecureStore:
+
+```ts
+// lib/supabase.ts
+import * as SecureStore from 'expo-secure-store'
+import { createClient } from '@supabase/supabase-js'
+
+const SecureStoreAdapter = {
+  getItem:    (key: string) => SecureStore.getItemAsync(key),
+  setItem:    (key: string, value: string) => SecureStore.setItemAsync(key, value),
+  removeItem: (key: string) => SecureStore.deleteItemAsync(key),
+}
+
+export const supabase = createClient(
+  process.env.EXPO_PUBLIC_SUPABASE_URL!,
+  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
+  {
+    auth: {
+      storage: SecureStoreAdapter,  // ← secure instead of AsyncStorage
+      autoRefreshToken: true,
+      persistSession: true,
+      detectSessionInUrl: false,
+    },
+  }
+)
+```
+
+**SecureStore limits:**
+- Max value size: 2048 bytes — for larger values (JWTs with many claims), store a compact reference key and fetch from a secure backend
+- Not available in Expo Go on Android < 6.0 (use `AsyncStorage` fallback)
+- Key names: lowercase letters, digits, `-`, `_` only — avoid dots or slashes
+
+**On logout — always clear all secure keys:**
+
+```ts
+// auth/logout.ts
+import * as SecureStore from 'expo-secure-store'
+import { supabase } from '@/lib/supabase'
+
+export async function logout() {
+  await supabase.auth.signOut()
+  // If you stored any extra secure values alongside the session:
+  await Promise.all([
+    SecureStore.deleteItemAsync('push_token'),
+    SecureStore.deleteItemAsync('user_prefs'),
+  ]).catch(() => {})  // ignore errors on keys that don't exist
+}
+```
+
+---
+
 ## Screen Lifecycle — `useFocusEffect`
 
 React effects run once on mount. Screens in Expo Router stay mounted in the background, so `useEffect` does **not** re-run when a user navigates back. Use `useFocusEffect` to refresh data, restart animations, or cancel them when the screen loses focus.
