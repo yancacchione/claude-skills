@@ -13780,6 +13780,220 @@ function NotificationDot({ count }: { count: number }) {
 
 ---
 
+## Animated Icon Toggle (Reanimated 3)
+
+Stateful icons that transition visually on toggle — bookmarks, hearts, play/pause, chevrons, hamburger menus. Three patterns in increasing complexity: crossfade, rotation, and scale+glow.
+
+### Crossfade toggle (outline → filled, e.g. bookmark, heart, star)
+
+Two icon layers at the same position; `opacity` drives which is "active." Scale undershoots slightly on deactivate, overshoot on activate — the micro-spring gives it life.
+
+```tsx
+import Animated, {
+  useSharedValue, useAnimatedStyle,
+  withSpring, withTiming, interpolate,
+  Extrapolation,
+} from 'react-native-reanimated'
+import { Pressable, View } from 'react-native'
+import { BookmarkSimple, Bookmark } from 'phosphor-react-native'
+
+interface BookmarkToggleProps {
+  saved: boolean
+  onToggle: () => void
+  size?: number
+}
+
+export function BookmarkToggle({ saved, onToggle, size = 22 }: BookmarkToggleProps) {
+  const progress = useSharedValue(saved ? 1 : 0)
+  const scale    = useSharedValue(1)
+
+  // Sync to prop changes from outside
+  React.useEffect(() => {
+    progress.value = withSpring(saved ? 1 : 0, { damping: 18, stiffness: 300 })
+  }, [saved])
+
+  const outlineStyle = useAnimatedStyle(() => ({
+    opacity:   interpolate(progress.value, [0, 1], [1, 0], Extrapolation.CLAMP),
+    transform: [{ scale: interpolate(progress.value, [0, 1], [1, 0.6], Extrapolation.CLAMP) }],
+    position:  'absolute',
+  }))
+
+  const filledStyle = useAnimatedStyle(() => ({
+    opacity:   interpolate(progress.value, [0, 1], [0, 1], Extrapolation.CLAMP),
+    transform: [{ scale: interpolate(progress.value, [0, 1], [0.6, 1], Extrapolation.CLAMP) }],
+    position:  'absolute',
+  }))
+
+  const containerStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }))
+
+  const handlePress = () => {
+    // Spring pop on press
+    scale.value = withSpring(1, { damping: 15, stiffness: 500 }, () => {
+      scale.value = withSpring(1)
+    })
+    scale.value = withSpring(0.8, { damping: 15, stiffness: 500 })
+    onToggle()
+  }
+
+  return (
+    <Pressable onPress={handlePress} hitSlop={8}>
+      <Animated.View style={[{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }, containerStyle]}>
+        <Animated.View style={outlineStyle}>
+          <BookmarkSimple size={size} color="#a1a1aa" weight="regular" />
+        </Animated.View>
+        <Animated.View style={filledStyle}>
+          <Bookmark size={size} color="#d4a97a" weight="fill" />
+        </Animated.View>
+      </Animated.View>
+    </Pressable>
+  )
+}
+```
+
+### Rotation toggle (chevron, expand/collapse arrow, sort direction)
+
+Single icon that rotates. `rotate` + `useAnimatedStyle`. Applies to: accordion chevron, sort indicator, expand button.
+
+```tsx
+import Animated, {
+  useSharedValue, useAnimatedStyle,
+  withSpring,
+} from 'react-native-reanimated'
+import { Pressable } from 'react-native'
+import { CaretDown } from 'phosphor-react-native'
+
+interface ChevronToggleProps {
+  expanded: boolean
+  onToggle: () => void
+  color?: string
+}
+
+export function ChevronToggle({ expanded, onToggle, color = '#a1a1aa' }: ChevronToggleProps) {
+  const rotation = useSharedValue(expanded ? 180 : 0)
+
+  React.useEffect(() => {
+    rotation.value = withSpring(expanded ? 180 : 0, { damping: 18, stiffness: 250 })
+  }, [expanded])
+
+  const style = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${rotation.value}deg` }],
+  }))
+
+  return (
+    <Pressable onPress={onToggle} hitSlop={8}>
+      <Animated.View style={style}>
+        <CaretDown size={16} color={color} />
+      </Animated.View>
+    </Pressable>
+  )
+}
+```
+
+**Flip direction** (sort asc → desc):
+```tsx
+// Same pattern — 0deg = ascending (▲), 180deg = descending (▼)
+// Use withTiming for instant direction flip; withSpring for playful toggle
+rotation.value = withTiming(ascending ? 0 : 180, { duration: 180 })
+```
+
+### Play/Pause morphing (crossfade with shape change)
+
+Two different shapes with scale-out/in. The scale-out hides the outgoing icon before the incoming one appears — no overlap visible.
+
+```tsx
+import Animated, {
+  useSharedValue, useAnimatedStyle,
+  withSequence, withTiming,
+} from 'react-native-reanimated'
+import { Pressable, View } from 'react-native'
+import { Play, Pause } from 'phosphor-react-native'
+
+function PlayPauseButton({ playing, onToggle }: { playing: boolean; onToggle: () => void }) {
+  const scale   = useSharedValue(1)
+  const opacity = useSharedValue(1)
+
+  const handlePress = () => {
+    // Scale down → swap icon → scale up
+    scale.value = withSequence(
+      withTiming(0.75, { duration: 100 }),
+      withTiming(1,    { duration: 150 }),
+    )
+    opacity.value = withSequence(
+      withTiming(0, { duration: 80 }),
+      withTiming(1, { duration: 120 }),
+    )
+    onToggle()
+  }
+
+  const style = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
+  }))
+
+  return (
+    <Pressable onPress={handlePress} hitSlop={12}>
+      <Animated.View style={style}>
+        {playing
+          ? <Pause size={28} color="#e4e4e7" weight="fill" />
+          : <Play  size={28} color="#e4e4e7" weight="fill" />
+        }
+      </Animated.View>
+    </Pressable>
+  )
+}
+```
+
+### Web / CSS variant (Framer Motion `AnimatePresence`)
+
+```tsx
+import { AnimatePresence, motion } from 'framer-motion'
+import { BookmarkSimple, Bookmark } from 'phosphor-react'
+
+function WebBookmarkToggle({ saved, onToggle }: { saved: boolean; onToggle: () => void }) {
+  return (
+    <button onClick={onToggle} style={{ position: 'relative', width: 22, height: 22 }}>
+      <AnimatePresence mode="wait">
+        {saved ? (
+          <motion.div
+            key="filled"
+            initial={{ scale: 0.5, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            exit={{ scale: 0.5, opacity: 0 }}
+            transition={{ duration: 0.15, ease: [0.34, 1.56, 0.64, 1] }}
+            style={{ position: 'absolute', inset: 0 }}
+          >
+            <Bookmark size={22} color="#d4a97a" weight="fill" />
+          </motion.div>
+        ) : (
+          <motion.div
+            key="outline"
+            initial={{ scale: 0.5, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            exit={{ scale: 0.5, opacity: 0 }}
+            transition={{ duration: 0.15, ease: 'easeOut' }}
+            style={{ position: 'absolute', inset: 0 }}
+          >
+            <BookmarkSimple size={22} color="#a1a1aa" />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </button>
+  )
+}
+```
+
+### Rules
+
+- **Never just swap React state without animation** — icon switches look like a glitch; even a 100ms crossfade reads as intentional.
+- **Spring for toggle, timing for direction** — bookmark/heart toggles benefit from a spring pop; chevron rotation reads better with `withTiming` (it's a direction indicator, not a playful gesture).
+- **Keep icon sizes identical** — outline and filled variants of the same icon are the same size; mismatched sizes cause visible jump on crossfade.
+- **`hitSlop={8}` minimum** — icon buttons under 44pt need expanded touch target.
+- **Phosphor icons** are Yan's icon library — `weight="fill"` for active/filled state, `weight="regular"` for default.
+
+---
+
 When building an animation, always:
 1. State which library/approach and why (one sentence)
 2. Show the complete, copy-pasteable code (no placeholders)

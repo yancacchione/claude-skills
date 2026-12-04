@@ -795,6 +795,147 @@ Deno.serve(async (req) => {
 
 ---
 
+## App State & Background Handling
+
+Expo Router screens stay mounted in the background, but the app process can be backgrounded (home button, incoming call, lock screen) without navigating away. Use `AppState` to pause/resume subscriptions, timers, and data refreshes — not just `useFocusEffect`.
+
+```ts
+// hooks/useAppState.ts — reusable hook for foreground/background transitions
+import { useEffect, useRef, useState } from 'react'
+import { AppState, type AppStateStatus } from 'react-native'
+
+export function useAppState() {
+  const appState = useRef(AppState.currentState)
+  const [isActive, setIsActive] = useState(AppState.currentState === 'active')
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      const wasActive = appState.current === 'active'
+      const nowActive = nextState === 'active'
+      appState.current = nextState
+      setIsActive(nowActive)
+
+      if (!wasActive && nowActive) {
+        // App returned to foreground — good place to refresh stale data
+        // This fires after: home → app, lock screen → unlock, notification tap
+      }
+    })
+    return () => sub.remove()
+  }, [])
+
+  return isActive
+}
+```
+
+**Pause Supabase realtime subscription while backgrounded** (saves battery, prevents stale state):
+
+```ts
+// hooks/useRealtimeQuestions.ts
+import { useEffect, useRef } from 'react'
+import { AppState } from 'react-native'
+import { supabase } from '@/lib/supabase'
+
+export function useRealtimeQuestions(userId: string, onChange: () => void) {
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null)
+
+  const subscribe = () => {
+    channelRef.current = supabase
+      .channel('questions-live')
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'questions', filter: `user_id=eq.${userId}` },
+        onChange,
+      )
+      .subscribe()
+  }
+
+  const unsubscribe = () => {
+    if (channelRef.current) {
+      supabase.removeChannel(channelRef.current)
+      channelRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    subscribe()
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') subscribe()
+      else unsubscribe()   // 'background' or 'inactive'
+    })
+
+    return () => {
+      unsubscribe()
+      sub.remove()
+    }
+  }, [userId])
+}
+```
+
+**Refresh stale data on foreground return** (data may have changed while app was backgrounded):
+
+```ts
+// In a screen or data hook
+import { useEffect, useRef } from 'react'
+import { AppState } from 'react-native'
+
+function useRefreshOnForeground(refresh: () => void) {
+  const appState = useRef(AppState.currentState)
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (appState.current !== 'active' && nextState === 'active') {
+        refresh()
+      }
+      appState.current = nextState
+    })
+    return () => sub.remove()
+  }, [refresh])
+}
+
+// Usage in a screen component:
+function LibraryScreen() {
+  const fetchBooks = useCallback(() => {
+    supabase.from('books').select('*').then(({ data }) => { if (data) setBooks(data) })
+  }, [])
+
+  useRefreshOnForeground(fetchBooks)
+  // ...
+}
+```
+
+**Stop animations when backgrounded** (saves CPU/GPU):
+
+```ts
+import { cancelAnimation } from 'react-native-reanimated'
+
+useEffect(() => {
+  const sub = AppState.addEventListener('change', (state) => {
+    if (state !== 'active') {
+      cancelAnimation(loopingValue)   // stop looping sharedValues
+    } else {
+      // restart animation
+      loopingValue.value = withRepeat(withTiming(1, { duration: 2000 }), -1, true)
+    }
+  })
+  return () => sub.remove()
+}, [])
+```
+
+**AppState values:**
+
+| Value | When |
+|-------|------|
+| `'active'` | App is in foreground and focused |
+| `'inactive'` | iOS only: transitioning (call, control center, home gesture mid-swipe) |
+| `'background'` | App is backgrounded (home button, lock screen) |
+
+**Rules:**
+- Always check `appState.current !== 'active' && nextState === 'active'` for foreground return — not just `nextState === 'active'` (fires on cold launch too).
+- Remove the listener in the `useEffect` cleanup — leaked `AppState` listeners survive navigation and multiply.
+- Pair `AppState` with `useFocusEffect`: screen focus catches in-app navigation; `AppState` catches OS-level backgrounding. They're complementary.
+
+---
+
 ## Common Gotchas
 
 | Issue | Fix |

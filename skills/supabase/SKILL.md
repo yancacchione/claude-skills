@@ -248,6 +248,117 @@ export function useSession() {
 }
 ```
 
+### OAuth + Magic Link in Expo (deep link callback)
+
+OAuth (Google, GitHub, Apple) and magic link emails redirect back to the app via a deep link. `detectSessionInUrl: false` turns off automatic URL parsing, so you must handle the redirect manually.
+
+```bash
+# Install Expo Linking
+npx expo install expo-linking
+```
+
+**Root layout — listen for OAuth redirect and hand the token to Supabase:**
+
+```tsx
+// app/_layout.tsx
+import * as Linking from 'expo-linking'
+import { useEffect } from 'react'
+import { supabase } from '@/lib/supabase'
+
+export default function RootLayout() {
+  useEffect(() => {
+    // Handle initial URL if app opened via deep link (cold launch)
+    Linking.getInitialURL().then((url) => {
+      if (url) handleAuthRedirect(url)
+    })
+
+    // Handle deep links while app is running (warm launch or OAuth return)
+    const sub = Linking.addEventListener('url', ({ url }) => handleAuthRedirect(url))
+    return () => sub.remove()
+  }, [])
+
+  // ...
+}
+
+async function handleAuthRedirect(url: string) {
+  // Supabase appends #access_token=...&refresh_token=... or ?code=...
+  // setSession parses the URL hash; exchangeCodeForSession handles PKCE
+  if (url.includes('access_token') || url.includes('refresh_token')) {
+    const params = extractHash(url)
+    if (params.access_token) {
+      await supabase.auth.setSession({
+        access_token:  params.access_token,
+        refresh_token: params.refresh_token ?? '',
+      })
+    }
+  } else if (url.includes('code=')) {
+    // PKCE flow (email OTP, newer OAuth providers)
+    await supabase.auth.exchangeCodeForSession(url)
+  }
+}
+
+function extractHash(url: string): Record<string, string> {
+  const hash = url.split('#')[1] ?? ''
+  return Object.fromEntries(hash.split('&').map(p => p.split('=')))
+}
+```
+
+**Trigger OAuth sign-in** (opens browser, redirects back via scheme):
+
+```ts
+import { supabase } from '@/lib/supabase'
+import * as WebBrowser from 'expo-web-browser'
+import { makeRedirectUri } from 'expo-auth-session'
+
+// Required for iOS: dismisses the browser after OAuth redirect
+WebBrowser.maybeCompleteAuthSession()
+
+export async function signInWithGoogle() {
+  const redirectTo = makeRedirectUri({
+    scheme: 'motamo',       // your app.json scheme
+    path: 'auth/callback',  // must be registered in Supabase Auth → URL Configuration
+  })
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      skipBrowserRedirect: true,  // we open the browser ourselves
+    },
+  })
+
+  if (error || !data.url) return
+
+  const result = await WebBrowser.openAuthSessionAsync(data.url, redirectTo)
+  // The _layout.tsx Linking listener will catch the redirect and call handleAuthRedirect
+}
+```
+
+**Magic link / email OTP:**
+
+```ts
+// Send OTP to email — user taps the link, app handles the deep link above
+await supabase.auth.signInWithOtp({
+  email: 'user@example.com',
+  options: {
+    emailRedirectTo: makeRedirectUri({ scheme: 'motamo', path: 'auth/callback' }),
+    shouldCreateUser: true,
+  },
+})
+```
+
+**Supabase dashboard config:**
+- Auth → URL Configuration → Site URL: `motamo://` (or your scheme)
+- Auth → URL Configuration → Redirect URLs: add `motamo://auth/callback`
+
+| Gotcha | Fix |
+|--------|-----|
+| OAuth browser doesn't close on iOS | Call `WebBrowser.maybeCompleteAuthSession()` at the top of the file that calls `openAuthSessionAsync` |
+| `setSession` with access_token fails | Use `exchangeCodeForSession(url)` — Supabase may have switched to PKCE flow |
+| Redirect URL "not allowed" error | Add exact redirect URL to Supabase dashboard → Auth → URL Configuration |
+| Magic link opens browser instead of app | Check `app.json` scheme matches; Expo Go uses `exp://` not your scheme |
+| Session not persisted after OAuth | Ensure `AsyncStorage` (or `SecureStoreAdapter`) is passed to `auth.storage` |
+
 ---
 
 ## Common Query Patterns
@@ -826,5 +937,6 @@ function BookmarkButton({ bookId, userId, initialBookmarked }: Props) {
 - [ ] Middleware calls `getUser()` on every request to refresh sessions
 - [ ] Storage buckets: public bucket for user-facing assets, private bucket for sensitive docs
 - [ ] RN: `detectSessionInUrl: false` in Supabase client config
-- [ ] RN: `AsyncStorage` passed as `auth.storage` so sessions persist across app restarts
+- [ ] RN: `AsyncStorage` (or `SecureStoreAdapter`) passed as `auth.storage` so sessions persist across app restarts
+- [ ] RN OAuth: `Linking` listener in root layout to handle auth redirects; redirect URL registered in Supabase dashboard
 - [ ] Edge Functions use `SUPABASE_SERVICE_ROLE_KEY` from `Deno.env`, not client-side key
