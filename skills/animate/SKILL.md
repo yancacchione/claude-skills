@@ -555,6 +555,62 @@ When to use this vs. JS animation:
 
 Note: Custom vars inside `@keyframes` are resolved at keyframe-matching time (when the animation runs), not at parse time — so the inline style is always in sync, even if the var changes.
 
+**`color-mix()` — dynamic color blending for hover states and theming:**
+
+`color-mix()` blends two colors at a specified percentage, natively in CSS. Use it for hover states, active/pressed states, and tinted overlays without needing Sass/JS. All modern browsers — Chrome 111+, Firefox 113+, Safari 16.2+.
+
+```css
+/* Hover that lightens toward white — 15% white mixed into the base */
+.btn {
+  background: var(--accent, #3b82f6);
+  transition: background 150ms ease-out;
+}
+.btn:hover {
+  background: color-mix(in srgb, var(--accent) 85%, white);
+}
+.btn:active {
+  background: color-mix(in srgb, var(--accent) 70%, black);
+}
+
+/* Transparent tint — mix with transparent to get a translucent version */
+.badge {
+  background: color-mix(in srgb, #d4a97a 20%, transparent);
+  color: #d4a97a;
+}
+
+/* Phosphor green dimmed for subtle text — mix toward the page background */
+.dimmed-label {
+  color: color-mix(in srgb, #78dc8e 50%, #0a0a0a);
+}
+```
+
+Combined with `@property` and CSS transitions, `color-mix()` enables smooth color-state animation with zero JS:
+
+```css
+@property --mix-amount {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+.card {
+  --accent: #d4a97a;
+  background: color-mix(in srgb, var(--accent) calc(100% - var(--mix-amount)), #1a1a1a);
+  --mix-amount: 0%;
+  transition: --mix-amount 200ms ease-out;
+}
+.card:hover { --mix-amount: 25%; }  /* accent bleeds 25% into dark background on hover */
+```
+
+Color space matters: `in srgb` is the default and most predictable. `in oklch` produces perceptually uniform blends (better for hue interpolation, no muddy midpoints):
+
+```css
+/* oklch blends through vivid hues rather than the grey midpoint */
+.hue-shift { color: color-mix(in oklch, red, blue); /* vivid purple */ }
+/* vs srgb  */
+.srgb-mid  { color: color-mix(in srgb, red, blue);  /* muddy mauve */ }
+```
+
 **`:has()` — parent/ancestor state from child state, no JS needed:**
 
 CSS `:has()` lets a parent element respond to its child's CSS state (focus, checked, open) without JavaScript. Replaces the common pattern of toggling a class on a parent from a JS event listener.

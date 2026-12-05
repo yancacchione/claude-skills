@@ -359,6 +359,31 @@ await supabase.auth.signInWithOtp({
 | Magic link opens browser instead of app | Check `app.json` scheme matches; Expo Go uses `exp://` not your scheme |
 | Session not persisted after OAuth | Ensure `AsyncStorage` (or `SecureStoreAdapter`) is passed to `auth.storage` |
 
+**Signing out — scope options:**
+```ts
+// Sign out from this device only (default)
+await supabase.auth.signOut()
+
+// Sign out from all devices — revokes all refresh tokens (use on "log out everywhere")
+await supabase.auth.signOut({ scope: 'global' })
+
+// Sign out from all other devices, stay logged in here
+await supabase.auth.signOut({ scope: 'others' })
+```
+
+**Updating email or password (authenticated user):**
+```ts
+// Change email — sends confirmation to new address; user must click link in both inboxes
+await supabase.auth.updateUser({ email: 'new@example.com' })
+
+// Change password
+await supabase.auth.updateUser({ password: 'newpassword' })
+
+// Update user metadata (display name, avatar URL, etc.)
+await supabase.auth.updateUser({ data: { display_name: 'Yan' } })
+```
+`updateUser` requires an active session. On mobile, call from a settings screen where the user is already authenticated.
+
 ---
 
 ## Common Query Patterns

@@ -129,6 +129,46 @@ router.back()
 router.dismiss()            // close a modal
 ```
 
+Reading params from a dynamic route:
+```tsx
+import { useLocalSearchParams } from 'expo-router'
+
+// app/prompts/[id].tsx — the generic asserts the shape; without it id is string | string[]
+function PromptScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>()
+  return <PromptView id={id} />
+}
+```
+
+Auth guard — redirect based on session state (call in root `_layout.tsx`):
+```tsx
+import { useEffect } from 'react'
+import { useRouter, useSegments } from 'expo-router'
+import type { Session } from '@supabase/supabase-js'
+
+export function useAuthGuard(session: Session | null, loading: boolean) {
+  const segments = useSegments()
+  const router = useRouter()
+  useEffect(() => {
+    if (loading) return
+    const inAuthGroup = segments[0] === '(auth)'
+    if (!session && !inAuthGroup) router.replace('/(auth)/login')
+    if (session && inAuthGroup) router.replace('/')
+  }, [session, loading, segments])
+}
+// In _layout.tsx: const { session, loading } = useSession(); useAuthGuard(session, loading)
+```
+
+Detecting active route (no custom active state needed):
+```tsx
+import { usePathname } from 'expo-router'
+
+function MyTabBar() {
+  const pathname = usePathname() // '/library', '/profile', etc.
+  const isActive = (href: string) => pathname === href
+}
+```
+
 Modal presentation:
 ```tsx
 // app/(tabs)/_layout.tsx — open modals over tabs
