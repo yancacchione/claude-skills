@@ -435,6 +435,15 @@ if (error) {
   console.error('[supabase]', error.code, error.message)
   throw new Error(error.message)
 }
+
+// Query plan debugging — EXPLAIN ANALYZE (dev only, never ship to production)
+const { data: plan } = await supabase
+  .from('books')
+  .select('id, title')
+  .eq('user_id', userId)
+  .explain({ analyze: true, verbose: true, buffers: true })
+// Paste plan output into https://explain.depesz.com/ for a visual breakdown
+// Use .explain() with no args for the plan without execution (faster, no side effects)
 ```
 
 ---

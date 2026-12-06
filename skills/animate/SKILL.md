@@ -1600,6 +1600,40 @@ lenis?.scrollTo(0, { immediate: true })                   // instant jump (route
 - `scroll-snap-type: mandatory` containers (use `data-lenis-prevent`).
 - `position: sticky` on Safari with Lenis `syncTouch: true` — leave touch native.
 
+**Lenis + GSAP ScrollTrigger (non-pinned):**
+
+Lenis intercepts native scroll events, so ScrollTrigger misses them. Wire them by passing Lenis's raf into GSAP's ticker and updating ScrollTrigger on each scroll event:
+
+```ts
+import gsap from 'gsap'
+import { ScrollTrigger } from 'gsap/ScrollTrigger'
+import Lenis from 'lenis'
+
+gsap.registerPlugin(ScrollTrigger)
+
+const lenis = new Lenis({ autoRaf: false }) // disable Lenis's own raf loop
+
+lenis.on('scroll', ScrollTrigger.update)    // push scroll pos to ScrollTrigger each frame
+
+gsap.ticker.add((time) => lenis.raf(time * 1000)) // GSAP drives the loop
+gsap.ticker.lagSmoothing(0)                       // prevent GSAP catching up after tab focus
+```
+
+For React/Next.js using the `ReactLenis` provider, `autoRaf: false` conflicts with the provider's own loop. Instead, wire via `useLenis` callback inside any component that uses ScrollTrigger:
+
+```tsx
+import { useLenis } from 'lenis/react'
+import { ScrollTrigger } from 'gsap/ScrollTrigger'
+
+// Mount once inside SmoothScrollProvider
+function LenisScrollTriggerSync() {
+  useLenis(() => { ScrollTrigger.update() })
+  return null
+}
+```
+
+`useLenis` fires on every Lenis tick — calling `ScrollTrigger.update()` there keeps trigger progress in sync with smooth scroll position. Without this, GSAP ScrollTrigger animations stutter or fire at wrong scroll positions.
+
 **`LazyMotion` — reduce the Framer Motion bundle in Next.js:**
 
 The default `motion.*` import includes everything (~35KB gzip). For production Next.js, use `LazyMotion` + the `m` primitive to ship only what the page needs.

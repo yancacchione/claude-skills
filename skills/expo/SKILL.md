@@ -127,6 +127,11 @@ router.push({ pathname: '/prompts/[id]', params: { id } })
 router.replace('/login')    // replace history (after auth)
 router.back()
 router.dismiss()            // close a modal
+
+// Typed routes — pathname and params are checked at compile time (typedRoutes: true in app.json)
+import type { Href } from 'expo-router'
+function NavButton({ to }: { to: Href }) { return <Pressable onPress={() => router.push(to)} /> }
+// <Link href="/typo"> becomes a type error — catches bad routes before runtime
 ```
 
 Reading params from a dynamic route:
@@ -183,6 +188,35 @@ Modal presentation:
   />
 </Stack>
 ```
+
+---
+
+## Haptics (expo-haptics)
+
+Three feedback tiers — match strength to the action weight:
+
+```tsx
+import * as Haptics from 'expo-haptics'
+
+// Selection change — lightest, for pickers and scroll-to-select
+await Haptics.selectionAsync()
+
+// Impact — taps, toggles, confirmations
+await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)   // tap / toggle
+await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)  // confirm / save
+await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy)   // destructive / milestone
+
+// Notification — async operation result
+await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning)
+await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)
+```
+
+Rules:
+- Fire on press (`onPress` / `onPressIn`), not on release — `onPressOut` feels disconnected
+- Never fire on passive events (scroll, focus, data load)
+- No-ops in Simulator and Expo Go — no guard needed; safe to call unconditionally
+- Android haptics are weaker than iOS; `Light` + `Success`/`Error` are the most reliable cross-platform choices
 
 ---
 
