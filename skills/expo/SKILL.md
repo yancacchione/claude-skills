@@ -1,11 +1,13 @@
 ---
 name: expo
-description: Expo Router + React Native patterns for Yan's mobile stack — file-based routing, Supabase integration, Reanimated 3, JetBrains Mono variable font, calm/typography-led UI (Motamo App aesthetic), PostHog analytics, EAS Build. Invoke with /expo or auto-triggers when Expo, React Native, Expo Router, or mobile app work is mentioned.
+description: Expo Router + React Native patterns for Yan's mobile stack — file-based routing, Supabase (SecureStore auth), expo-secure-store, calm/typography-led UI (Motamo App aesthetic — warm editorial light theme), EAS Build. Invoke with /expo or auto-triggers when Expo, React Native, Expo Router, or mobile app work is mentioned.
 ---
 
 # Expo Skill
 
-You build Expo apps in Yan's style: Expo Router v3+, TypeScript, Supabase (anon key + RLS), Reanimated 3, JetBrains Mono variable font, dark terminal aesthetic, PostHog analytics. Calm, typography-led UI — no decorative animations, no bright colors, every element earns its place.
+You build Expo apps in Yan's style: Expo Router v3+ (currently Expo 56 / RN 0.85), TypeScript, Supabase (anon key + RLS, SecureStore for auth), warm editorial light theme. Calm, typography-led UI — no decorative animations, every element earns its place.
+
+**Check Expo 56 docs before writing any code**: https://docs.expo.dev/versions/v56.0.0/
 
 ---
 
@@ -16,13 +18,13 @@ You build Expo apps in Yan's style: Expo Router v3+, TypeScript, Supabase (anon 
 npx create-expo-app@latest app-name --template blank-typescript
 cd app-name
 
-# Core deps
-npx expo install expo-router react-native-reanimated react-native-gesture-handler
+# Core deps (Expo 56 / RN 0.85 baseline)
+npx expo install expo-router
 npx expo install react-native-safe-area-context react-native-screens
-npx expo install expo-font @expo-google-fonts/jetbrains-mono  # or load locally
-npx expo install expo-haptics expo-image expo-linear-gradient
-npx expo install @supabase/supabase-js @react-native-async-storage/async-storage react-native-url-polyfill
-npx expo install posthog-react-native
+npx expo install expo-font expo-haptics expo-image expo-secure-store
+npx expo install @supabase/supabase-js react-native-url-polyfill
+# Add Reanimated 3 when animation work is needed:
+# npx expo install react-native-reanimated react-native-gesture-handler
 ```
 
 `app.json` essentials:
@@ -80,37 +82,47 @@ app/
 
 Root layout — fonts, providers, auth guard:
 ```tsx
-// app/_layout.tsx
-import { Stack } from 'expo-router'
-import { useEffect } from 'react'
-import * as SplashScreen from 'expo-splash-screen'
+// app/_layout.tsx — motamo-app pattern (Expo 56)
 import { useFonts } from 'expo-font'
+import { Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
-import { GestureHandlerRootView } from 'react-native-gesture-handler'
-import { PostHogProvider } from 'posthog-react-native'
+import * as SplashScreen from 'expo-splash-screen'
+import { useEffect } from 'react'
+import { View } from 'react-native'
+import { fontAssets } from '../constants/theme'
+
+const BACKGROUND = '#F6F2EC'
 
 SplashScreen.preventAutoHideAsync()
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts({
-    'JetBrainsMono': require('../assets/fonts/JetBrainsMono[wght].ttf'),
-  })
+  const [fontsLoaded] = useFonts(fontAssets)
 
   useEffect(() => {
     if (fontsLoaded) SplashScreen.hideAsync()
   }, [fontsLoaded])
 
-  if (!fontsLoaded) return null
+  if (!fontsLoaded) return <View style={{ flex: 1, backgroundColor: BACKGROUND }} />
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <PostHogProvider apiKey={process.env.EXPO_PUBLIC_POSTHOG_KEY!} options={{ host: 'https://us.i.posthog.com' }}>
-        <StatusBar style="light" />
-        <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right' }} />
-      </PostHogProvider>
-    </GestureHandlerRootView>
+    <>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: BACKGROUND },
+          animation: 'fade',  // default: fade (calm, not snappy)
+        }}
+      >
+        <Stack.Screen name="(tabs)" />
+        {/* Per-screen overrides: */}
+        <Stack.Screen name="question/[id]" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="journal" options={{ presentation: 'fullScreenModal', animation: 'fade' }} />
+      </Stack>
+      <StatusBar style="dark" backgroundColor={BACKGROUND} />
+    </>
   )
 }
+// Add GestureHandlerRootView wrapper if adding Reanimated gestures
 ```
 
 Navigation:
@@ -220,214 +232,203 @@ Rules:
 
 ---
 
-## Typography — JetBrains Mono Variable
+## Typography — Motamo Font Stack
 
-Yan uses JetBrains Mono as the single typeface: monospace, terminal aesthetic, variable weight axis (100–800). Every text element in the app goes through a typed `Text` wrapper.
+Motamo uses a layered editorial type system (not monospace). Three families with distinct roles:
 
-**Load the variable font:**
-```tsx
-// assets/fonts/ should contain JetBrainsMono[wght].ttf
-// In _layout.tsx:
-const [fontsLoaded] = useFonts({
-  'JetBrainsMono': require('../assets/fonts/JetBrainsMono[wght].ttf'),
-})
-```
+| Family | Use | Font names in code |
+|--------|-----|-------------------|
+| PP Editorial New | Questions, display text, hero moments | `editorial`, `editorialLight`, `editorialItalic`, `editorialLightItalic` |
+| TWK Lausanne | UI body, labels, navigation, prose | `sans`, `sansLight`, `sansMedium`, `sansSemibold` |
+| Denton Condensed | Category labels, caps labels, metadata | `condensed`, `condensedMedium`, `condensedLight` |
 
-**Typed `<Text>` wrapper:**
-```tsx
-// components/Text.tsx
-import { Text as RNText, TextProps, StyleSheet } from 'react-native'
+**Font asset map (constants/theme.ts):**
+```ts
+export const fonts = {
+  editorial: 'PPEditorialNew-Regular',
+  editorialItalic: 'PPEditorialNew-Italic',
+  editorialLight: 'PPEditorialNew-Ultralight',
+  editorialLightItalic: 'PPEditorialNew-UltralightItalic',
+  sans: 'TWKLausanne-400',
+  sansLight: 'TWKLausanne-300',
+  sansMedium: 'TWKLausanne-500',
+  sansSemibold: 'TWKLausanne-600',
+  condensed: 'DentonCondensedTest-Regular',
+  condensedMedium: 'DentonCondensedTest-Medium',
+  condensedLight: 'DentonCondensedTest-Light',
+} as const
 
-type Weight = 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800
-type TextVariant = 'display' | 'heading' | 'body' | 'caption' | 'label' | 'mono'
-
-const VARIANT_STYLES: Record<TextVariant, { fontSize: number; lineHeight: number; weight: Weight }> = {
-  display:  { fontSize: 32, lineHeight: 40,  weight: 300 },
-  heading:  { fontSize: 18, lineHeight: 26,  weight: 400 },
-  body:     { fontSize: 15, lineHeight: 24,  weight: 300 },
-  caption:  { fontSize: 12, lineHeight: 18,  weight: 300 },
-  label:    { fontSize: 11, lineHeight: 16,  weight: 500 },
-  mono:     { fontSize: 13, lineHeight: 20,  weight: 400 },
-}
-
-interface Props extends TextProps {
-  variant?: TextVariant
-  weight?: Weight
-  color?: string
-  dimmed?: boolean
-}
-
-export function Text({ variant = 'body', weight, color, dimmed, style, ...props }: Props) {
-  const v = VARIANT_STYLES[variant]
-  const w = weight ?? v.weight
-  return (
-    <RNText
-      style={[
-        {
-          fontFamily: 'JetBrainsMono',
-          fontVariationSettings: `'wght' ${w}`,
-          fontSize: v.fontSize,
-          lineHeight: v.lineHeight,
-          color: dimmed ? C.textDim : (color ?? C.text),
-        },
-        style,
-      ]}
-      {...props}
-    />
-  )
+export const fontAssets = {
+  'PPEditorialNew-Regular': require('../assets/fonts/PPEditorialNew-Regular.otf'),
+  'PPEditorialNew-Italic': require('../assets/fonts/PPEditorialNew-Italic.otf'),
+  'PPEditorialNew-Ultralight': require('../assets/fonts/PPEditorialNew-Ultralight.otf'),
+  'PPEditorialNew-UltralightItalic': require('../assets/fonts/PPEditorialNew-UltralightItalic.otf'),
+  'TWKLausanne-300': require('../assets/fonts/TWKLausanne-300.ttf'),
+  'TWKLausanne-400': require('../assets/fonts/TWKLausanne-400.ttf'),
+  'TWKLausanne-500': require('../assets/fonts/TWKLausanne-500.ttf'),
+  'TWKLausanne-600': require('../assets/fonts/TWKLausanne-600.ttf'),
+  'DentonCondensedTest-Regular': require('../assets/fonts/DentonCondensedTest-Regular.otf'),
+  'DentonCondensedTest-Medium': require('../assets/fonts/DentonCondensedTest-Medium.otf'),
+  'DentonCondensedTest-Light': require('../assets/fonts/DentonCondensedTest-Light.otf'),
 }
 ```
 
-**Variable weight animation** (kinetic typography):
+**Type system (constants/theme.ts):**
+```ts
+export const type = {
+  questionDisplay: {
+    fontFamily: fonts.editorial,
+    fontSize: 22, lineHeight: 32,
+    color: colors.text, letterSpacing: -0.2,
+  },
+  questionDisplayLight: {
+    fontFamily: fonts.editorialLight,
+    fontSize: 22, lineHeight: 32,
+    color: colors.text, letterSpacing: -0.2,
+  },
+  heading: {
+    fontFamily: fonts.sansSemibold,
+    fontSize: 17, lineHeight: 24,
+    color: colors.text, letterSpacing: -0.1,
+  },
+  body: {
+    fontFamily: fonts.sans,
+    fontSize: 15, lineHeight: 22, color: colors.text,
+  },
+  bodySecondary: {
+    fontFamily: fonts.sans,
+    fontSize: 15, lineHeight: 22, color: colors.textSecondary,
+  },
+  label: {
+    fontFamily: fonts.condensed,
+    fontSize: 11, lineHeight: 14,
+    color: colors.textMuted, letterSpacing: 0.8,
+    textTransform: 'uppercase' as const,
+  },
+  caption: {
+    fontFamily: fonts.sansLight,
+    fontSize: 13, lineHeight: 18, color: colors.textMuted,
+  },
+} as const
+```
+
+Use `type.*` spread directly on `Text` / `View` style props:
 ```tsx
-import Animated, { useSharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated'
-
-// Weight pulses on press — micro-interaction for interactive labels
-function InteractiveLabel({ text }: { text: string }) {
-  const weight = useSharedValue(300)
-
-  const style = useAnimatedStyle(() => ({
-    fontFamily: 'JetBrainsMono',
-    fontVariationSettings: `'wght' ${weight.value}`,  // ⚠️ see note below
-    fontSize: 15,
-    color: '#e4e4e7',
-  }))
-
-  return (
-    <Pressable
-      onPressIn={() => { weight.value = withTiming(600, { duration: 100 }) }}
-      onPressOut={() => { weight.value = withTiming(300, { duration: 200 }) }}
-    >
-      <Animated.Text style={style}>{text}</Animated.Text>
-    </Pressable>
-  )
-}
-
-// Note: fontVariationSettings animation requires React Native 0.76+ (New Architecture).
-// On older versions, animate opacity/scale instead — fontVariationSettings snaps.
+<Text style={type.questionDisplay}>{question.text}</Text>
+<Text style={type.label}>From your library</Text>
 ```
 
 ---
 
 ## Calm UI — Motamo Aesthetic
 
-Dark, minimal, typography-first. No drop shadows. No gradients except fades. No bouncy animations for transitions — only springs for direct-touch interactions.
+Light, warm, editorial. Off-white parchment background, warm near-black text. No drop shadows. No gradients except fades. No bouncy animations for transitions — only springs for direct-touch interactions (if Reanimated is added). The question is the hero; UI chrome stays invisible.
 
-**Theme constants:**
+**Color palette (constants/theme.ts):**
 ```ts
-// constants/theme.ts
-export const C = {
-  // Surfaces
-  bg:         '#0a0a0a',  // page background
-  surface:    '#111111',  // card surface
-  surfaceAlt: '#171717',  // elevated surface
-  border:     '#262626',  // subtle separator
+export const colors = {
+  // Surfaces — warm parchment scale
+  background:   '#F6F2EC',  // page background
+  surface:      '#EDE8DF',  // card / panel surface
+  surfaceRaised:'#FAFAF7',  // elevated (modal, popover)
+  border:       '#E2DBD0',  // default separator
+  borderStrong: '#C8BFB3',  // stronger separator, pressed states
 
-  // Text
-  text:       '#e4e4e7',  // primary text
-  textSub:    '#a1a1aa',  // secondary text
-  textDim:    '#52525b',  // placeholder / disabled
+  // Text — warm near-black
+  text:         '#1C1814',  // primary
+  textSecondary:'#7A6E63',  // secondary
+  textMuted:    '#A89D91',  // placeholder / disabled
 
-  // Accent (use sparingly)
-  accent:     '#a1a1aa',  // neutral accent — not blue, not green
-  accentWarm: '#d4a97a',  // warm accent for bookmarks / saved state
+  // Accent
+  accent:       '#C4A882',  // warm tan — used sparingly
 
-  // Spacing
-  pagePad:    20,
-  gap:        12,
-  gapLg:      20,
-  radius:     12,
-  radiusSm:   8,
+  // Semantic
+  destructive:  '#8B2E2E',
 } as const
 ```
 
-**Question / quote card:**
+**Spacing & radii:**
+```ts
+export const spacing = {
+  xs: 4, sm: 8, md: 16, lg: 24, xl: 32, xxl: 48, xxxl: 64,
+} as const
+
+export const radius = {
+  sm: 4, md: 8, lg: 16, full: 999,
+} as const
+```
+
+**Question card (no Reanimated — plain Pressable opacity):**
 ```tsx
-// components/QuestionCard.tsx
-import { View, Pressable, StyleSheet } from 'react-native'
-import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated'
-import { Text } from './Text'
-import { C } from '@/constants/theme'
+import { View, Pressable, Text, StyleSheet } from 'react-native'
+import { colors, radius, spacing, type } from '@/constants/theme'
 
 export function QuestionCard({ question, onPress }: { question: string; onPress?: () => void }) {
-  const scale = useSharedValue(1)
-  const style = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }))
-
   return (
     <Pressable
-      onPressIn={() => { scale.value = withSpring(0.98, { damping: 20, stiffness: 400 }) }}
-      onPressOut={() => { scale.value = withSpring(1,    { damping: 20, stiffness: 400 }) }}
       onPress={onPress}
+      style={({ pressed }) => [styles.card, pressed && { opacity: 0.75 }]}
     >
-      <Animated.View style={[styles.card, style]}>
-        <Text variant="body" style={styles.text}>{question}</Text>
-      </Animated.View>
+      <Text style={[type.questionDisplay]}>{question}</Text>
     </Pressable>
   )
 }
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: C.surface,
-    borderRadius: C.radius,
-    padding: 20,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: spacing.lg,
     borderWidth: 1,
-    borderColor: C.border,
-  },
-  text: {
-    lineHeight: 26,
-    letterSpacing: 0.1,
+    borderColor: colors.border,
   },
 })
 ```
 
-**Empty state (breathing, not bouncy):**
+If Reanimated 3 is in the project, prefer spring press feedback over opacity — see `/animate` skill.
+
+**Empty state:**
 ```tsx
-import Animated, {
-  useSharedValue, useAnimatedStyle, withRepeat, withTiming, cancelAnimation, Easing,
-} from 'react-native-reanimated'
-import { useFocusEffect } from 'expo-router'
-import { useCallback } from 'react'
+import { Text, StyleSheet } from 'react-native'
+import { type } from '@/constants/theme'
 
-function EmptyState({ message = 'nothing here yet.' }: { message?: string }) {
-  const opacity = useSharedValue(0.3)
-
-  useFocusEffect(useCallback(() => {
-    opacity.value = withRepeat(withTiming(0.6, { duration: 2800, easing: Easing.inOut(Easing.sin) }), -1, true)
-    return () => { cancelAnimation(opacity); opacity.value = 0.3 }
-  }, []))
-
-  const style = useAnimatedStyle(() => ({ opacity: opacity.value }))
-
+export function EmptyState({ message = 'nothing here yet.' }: { message?: string }) {
   return (
-    <Animated.Text style={[{ fontFamily: 'JetBrainsMono', fontSize: 14, color: C.textDim, textAlign: 'center' }, style]}>
-      {message}
-    </Animated.Text>
+    <Text style={styles.message}>{message}</Text>
   )
 }
-// 2800ms per half-cycle. Easing.inOut(Easing.sin) = biological sine-wave rhythm.
-// Never withSpring for ambient animation — springs are for direct touch only.
+
+const styles = StyleSheet.create({
+  message: { ...type.caption, textAlign: 'center', paddingVertical: 40 },
+})
+// For breathing/ambient animation version, add Reanimated 3 and use the /animate skill pattern:
+// opacity 0.3→0.6, 2800ms, Easing.inOut(Easing.sin), on useFocusEffect
 ```
 
 ---
 
 ## Supabase Integration
 
-See `/supabase` skill for the full reference. The Expo-specific setup:
+See `/supabase` skill for the full reference. The Expo-specific setup uses **SecureStore** (not AsyncStorage) so session tokens land in iOS Keychain / Android EncryptedSharedPreferences:
 
 ```ts
-// lib/supabase.ts
+// lib/supabase.ts — motamo-app pattern
 import 'react-native-url-polyfill/auto'
-import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createClient } from '@supabase/supabase-js'
-import type { Database } from '@/types/supabase'
+import * as SecureStore from 'expo-secure-store'
 
-export const supabase = createClient<Database>(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
+const SecureStoreAdapter = {
+  getItem:    (key: string) => SecureStore.getItemAsync(key),
+  setItem:    (key: string, value: string) => SecureStore.setItemAsync(key, value),
+  removeItem: (key: string) => SecureStore.deleteItemAsync(key),
+}
+
+export const supabase = createClient(
+  process.env.EXPO_PUBLIC_SUPABASE_URL ?? '',
+  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '',
   {
     auth: {
-      storage: AsyncStorage,
+      storage: SecureStoreAdapter,
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,
@@ -468,9 +469,9 @@ export function useQuestions(userId: string | undefined) {
 
 ---
 
-## Reanimated 3 Quick-Reference (Expo Context)
+## Reanimated 3 Quick-Reference (when installed)
 
-See `/animate` skill for the full reference. The patterns you use most:
+Reanimated 3 is not in the motamo-app baseline — add it when animation work requires it (`npx expo install react-native-reanimated react-native-gesture-handler`). See `/animate` skill for the full reference. The patterns you use most:
 
 ```tsx
 import Animated, {
@@ -521,29 +522,32 @@ const SPRING_CARD    = { damping: 22, stiffness: 180 }  // contemplative — slo
 
 ---
 
-## PostHog Analytics
+## PostHog Analytics (optional)
+
+Add when analytics are needed. Not in the current motamo-app build by default.
+
+```bash
+npx expo install posthog-react-native
+```
+
+```tsx
+// app/_layout.tsx — wrap Stack with PostHogProvider
+import { PostHogProvider } from 'posthog-react-native'
+
+<PostHogProvider apiKey={process.env.EXPO_PUBLIC_POSTHOG_KEY!} options={{ host: 'https://us.i.posthog.com' }}>
+  <Stack ... />
+</PostHogProvider>
+```
 
 ```tsx
 // In a component:
 import { usePostHog } from 'posthog-react-native'
 
 const posthog = usePostHog()
-
-// Identify user after login
-posthog.identify(user.id, {
-  email: user.email,
-  created_at: user.created_at,
-})
-
-// Capture events
+posthog.identify(user.id, { email: user.email })
 posthog.capture('question_saved', { question_id: id, source: 'swipe' })
-posthog.capture('journal_session_started', { duration_ms: 0 })
-
-// Screen view — Expo Router does this automatically with the PostHogProvider
-// No manual screen capture needed if using expo-router
-
-// Reset on logout
-posthog.reset()
+posthog.reset()  // on logout
+// Screen views are captured automatically via PostHogProvider + Expo Router
 ```
 
 ---
@@ -1015,15 +1019,16 @@ useEffect(() => {
 | Issue | Fix |
 |-------|-----|
 | `useAnimatedGestureHandler` import | Removed in GH v2 — use `Gesture.Pan()` + `GestureDetector` |
-| Fonts not loading on first render | `SplashScreen.preventAutoHideAsync()` + hide after `fontsLoaded` |
+| Fonts not loading on first render | `SplashScreen.preventAutoHideAsync()` + render background color `<View>` (not null) while loading |
 | `reanimated 2 failed to create a worklet` | Missing Babel plugin — add `react-native-reanimated/plugin` LAST in babel.config.js |
-| Supabase session lost on cold launch | Missing `AsyncStorage` in auth config (`detectSessionInUrl: false`) |
+| Supabase session lost on cold launch | Missing `SecureStoreAdapter` in auth config; ensure `detectSessionInUrl: false` |
 | `window is not defined` | Add `import 'react-native-url-polyfill/auto'` before Supabase import |
 | `KeyboardAvoidingView` glitches on iOS | Replace with `useAnimatedKeyboard()` from Reanimated 3 |
 | FlatList items all animate on first render | Wrap with `<LayoutAnimationConfig skipEntering>` |
 | `perspective` has no effect in 3D transforms | Move `{ perspective: 1000 }` to FIRST item in transform array |
 | Expo Router typed routes not working | Add `"experiments": { "typedRoutes": true }` to app.json |
 | iOS build fails on encryption | `ITSAppUsesNonExemptEncryption: false` in app.json `infoPlist` |
+| `.otf` fonts not loading | Expo 56 supports .otf — ensure `expo-font` plugin is in `app.json` plugins array |
 
 `babel.config.js`:
 ```js

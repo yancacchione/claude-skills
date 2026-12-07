@@ -200,21 +200,27 @@ export default async function ProtectedPage() {
 
 ### Expo / React Native — Anon Key + RLS
 
-On mobile, use the anon key with RLS policies. No service role key in native apps.
+On mobile, use the anon key with RLS policies. No service role key in native apps. Use `expo-secure-store` (not AsyncStorage) so session tokens land in iOS Keychain / Android EncryptedSharedPreferences.
 
 ```ts
 // lib/supabase.ts — single client for the whole app
 import 'react-native-url-polyfill/auto'
-import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createClient } from '@supabase/supabase-js'
+import * as SecureStore from 'expo-secure-store'
 import type { Database } from '@/types/supabase'
 
+const SecureStoreAdapter = {
+  getItem:    (key: string) => SecureStore.getItemAsync(key),
+  setItem:    (key: string, value: string) => SecureStore.setItemAsync(key, value),
+  removeItem: (key: string) => SecureStore.deleteItemAsync(key),
+}
+
 export const supabase = createClient<Database>(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
+  process.env.EXPO_PUBLIC_SUPABASE_URL ?? '',
+  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '',
   {
     auth: {
-      storage: AsyncStorage,
+      storage: SecureStoreAdapter,
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,  // no URL-based auth in RN
@@ -357,7 +363,7 @@ await supabase.auth.signInWithOtp({
 | `setSession` with access_token fails | Use `exchangeCodeForSession(url)` — Supabase may have switched to PKCE flow |
 | Redirect URL "not allowed" error | Add exact redirect URL to Supabase dashboard → Auth → URL Configuration |
 | Magic link opens browser instead of app | Check `app.json` scheme matches; Expo Go uses `exp://` not your scheme |
-| Session not persisted after OAuth | Ensure `AsyncStorage` (or `SecureStoreAdapter`) is passed to `auth.storage` |
+| Session not persisted after OAuth | Ensure `SecureStoreAdapter` (from `expo-secure-store`) is passed to `auth.storage` |
 
 **Signing out — scope options:**
 ```ts
@@ -971,6 +977,6 @@ function BookmarkButton({ bookId, userId, initialBookmarked }: Props) {
 - [ ] Middleware calls `getUser()` on every request to refresh sessions
 - [ ] Storage buckets: public bucket for user-facing assets, private bucket for sensitive docs
 - [ ] RN: `detectSessionInUrl: false` in Supabase client config
-- [ ] RN: `AsyncStorage` (or `SecureStoreAdapter`) passed as `auth.storage` so sessions persist across app restarts
+- [ ] RN: `SecureStoreAdapter` (from `expo-secure-store`) passed as `auth.storage` — not bare AsyncStorage, which is unencrypted
 - [ ] RN OAuth: `Linking` listener in root layout to handle auth redirects; redirect URL registered in Supabase dashboard
 - [ ] Edge Functions use `SUPABASE_SERVICE_ROLE_KEY` from `Deno.env`, not client-side key
