@@ -271,7 +271,7 @@ When Yan shares a Paper.design or Figma spec, extract these motion properties be
 | "Bouncy" preset | `{ damping: 8, stiffness: 180 }` |
 | "Quick" preset | `{ damping: 25, stiffness: 400 }` |
 
-**JetBrains Mono variable font** — Yan's font of choice; animate weight axis for kinetic type:
+**JetBrains Mono variable font** — for web/terminal-aesthetic and generative work; animate weight axis for kinetic type. (Motamo mobile uses PP Editorial New + TWK Lausanne + Denton Condensed — see `/expo` skill.)
 
 ```css
 /* Pull in the variable font if hosted */
