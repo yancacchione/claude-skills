@@ -558,12 +558,20 @@ posthog.reset()  // on logout
 # Configure EAS (first time)
 eas build:configure
 
-# Build for TestFlight (iOS Ad Hoc / AppStore)
-eas build --platform ios --profile preview   # ad hoc — internal team
-eas build --platform ios --profile production  # App Store
+# iOS builds
+eas build --platform ios --profile preview      # ad hoc — internal team
+eas build --platform ios --profile production   # App Store
 
-# Submit to TestFlight
-eas submit --platform ios --latest
+# Android builds
+eas build --platform android --profile preview      # APK — sideload for testing
+eas build --platform android --profile production   # AAB — Google Play
+
+# Both platforms at once
+eas build --platform all --profile production
+
+# Submit
+eas submit --platform ios --latest      # TestFlight
+eas submit --platform android --latest  # Google Play (needs service account JSON in EAS secrets)
 ```
 
 `eas.json`:
@@ -572,18 +580,167 @@ eas submit --platform ios --latest
   "build": {
     "preview": {
       "distribution": "internal",
-      "ios": { "simulator": false }
+      "ios": { "simulator": false },
+      "android": { "buildType": "apk" }
     },
     "production": {
       "ios": {
         "bundleIdentifier": "so.motamo.app"
+      },
+      "android": {
+        "buildType": "app-bundle"
       }
     }
   }
 }
 ```
 
-Bundle ID: `so.motamo.app` — set in `app.json` ios.bundleIdentifier and confirmed in EAS.
+Bundle ID: `so.motamo.app` — set in `app.json` ios.bundleIdentifier and android.package, confirmed in EAS.
+
+**Development builds with `expo-dev-client`** — custom dev client with native modules (required once you add any bare native code):
+
+```bash
+npx expo install expo-dev-client
+
+# Build a development client (runs like Expo Go but includes your native modules)
+eas build --profile development --platform ios
+
+# Then run the dev server against that client:
+npx expo start --dev-client
+```
+
+Add to `eas.json`:
+```json
+{
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal"
+    }
+  }
+}
+```
+
+---
+
+## OTA Updates (`expo-updates`)
+
+Ship JavaScript/asset fixes without a full app store submission. Only works for JS/TS changes — native code (new packages that need native modules, changed `app.json` plugins) always require a new binary build.
+
+```bash
+npx expo install expo-updates
+eas update:configure   # adds runtimeVersion and channel config to app.json
+```
+
+**`app.json` additions (after configure):**
+```json
+{
+  "expo": {
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/<your-project-id>",
+      "checkAutomatically": "ON_LOAD"
+    }
+  }
+}
+```
+
+`runtimeVersion: { "policy": "appVersion" }` — runtime version auto-tracks `version` in `app.json`. Use `"sdkVersion"` policy if you bump Expo SDK between releases.
+
+**Push an update:**
+```bash
+eas update --channel production --message "Fix question card spacing"
+# Or target a preview channel for staged rollout:
+eas update --channel preview --message "Test new animation"
+```
+
+**Check + apply updates in code (manual control):**
+
+```tsx
+// lib/updates.ts — check for update on foreground return, apply without blocking UI
+import * as Updates from 'expo-updates'
+
+export async function checkAndApplyUpdate() {
+  if (__DEV__) return  // no OTA in dev
+  try {
+    const result = await Updates.checkForUpdateAsync()
+    if (result.isAvailable) {
+      await Updates.fetchUpdateAsync()
+      // Reload when the user next suspends/resumes rather than interrupting them now
+      await Updates.reloadAsync()
+    }
+  } catch {
+    // Network failure or no manifest — silent, don't crash
+  }
+}
+```
+
+```tsx
+// app/_layout.tsx — trigger check on foreground return (not on every cold launch)
+import { useEffect, useRef } from 'react'
+import { AppState } from 'react-native'
+import { checkAndApplyUpdate } from '@/lib/updates'
+
+export default function RootLayout() {
+  const appState = useRef(AppState.currentState)
+
+  useEffect(() => {
+    // Initial check a few seconds after launch (non-blocking)
+    const timer = setTimeout(checkAndApplyUpdate, 3000)
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (appState.current !== 'active' && nextState === 'active') {
+        checkAndApplyUpdate()
+      }
+      appState.current = nextState
+    })
+
+    return () => { clearTimeout(timer); sub.remove() }
+  }, [])
+
+  // ... rest of layout
+}
+```
+
+**`useUpdates` hook — read update state reactively (for a "New version available" banner):**
+
+```tsx
+import { useUpdates, reloadAsync } from 'expo-updates'
+
+function UpdateBanner() {
+  const { isUpdateAvailable, isUpdatePending } = useUpdates()
+  if (!isUpdateAvailable && !isUpdatePending) return null
+  return (
+    <Pressable onPress={() => reloadAsync()} style={styles.banner}>
+      <Text style={styles.bannerText}>Update available — tap to reload</Text>
+    </Pressable>
+  )
+}
+```
+
+| Scenario | Approach |
+|----------|----------|
+| Bug fixes / text / styling | OTA update — fast, no App Store review |
+| New native module or changed plugin | New binary build required |
+| `app.json` icon, splash, permissions | New binary build required |
+| JS logic, Supabase queries, UI changes | OTA update |
+
+Channels: map `development` → dev builds, `preview` → internal testing, `production` → live. Set `channel` in EAS build profiles:
+```json
+{
+  "build": {
+    "production": {
+      "channel": "production"
+    },
+    "preview": {
+      "channel": "preview",
+      "distribution": "internal"
+    }
+  }
+}
+```
 
 ---
 

@@ -1778,10 +1778,16 @@ gsap.from(chars, { opacity: 0, y: '100%', stagger: 0.03, ease: 'power3.out' })
 
 ```tsx
 import Animated, { useSharedValue, useAnimatedStyle,
-  withSpring, withTiming, withSequence, withDelay, withRepeat,
-  FadeIn, FadeOut, useAnimatedScrollHandler, runOnJS,
-  LinearTransition, CurvedTransition } from 'react-native-reanimated'
-import { Gesture, GestureDetector } from 'react-native-gesture-handler'
+  withSpring, withTiming, withSequence, withDelay, withRepeat, withDecay,
+  FadeIn, FadeOut, useAnimatedScrollHandler, runOnJS, runOnUI,
+  useAnimatedReaction, useAnimatedRef, useScrollViewOffset,
+  useAnimatedKeyboard, useAnimatedSensor,
+  LinearTransition, CurvedTransition,
+  interpolate, interpolateColor, Extrapolation,
+  Easing, ReduceMotion, cancelAnimation,
+  LayoutAnimationConfig } from 'react-native-reanimated'
+import { Gesture, GestureDetector, Direction } from 'react-native-gesture-handler'
+// Import only what you use — tree-shaking reduces bundle size
 
 // Shared value → animated style
 const scale = useSharedValue(1)
