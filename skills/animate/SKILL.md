@@ -5540,12 +5540,25 @@ async function initAudio() {
 
   const data = new Uint8Array(analyser.frequencyBinCount)
 
+  // Smoothed values — EMA with α=0.15 (lower = smoother/slower, 0.3 = snappier)
+  let sBass = 0, sMid = 0, sTreble = 0
+  const ema = (prev, next, α = 0.15) => prev + α * (next - prev)
+
   function tick() {
     analyser.getByteFrequencyData(data) // 0–255 per bin
-    const bass   = avg(data.slice(0, 4))   / 255 // sub-bass ~0–200hz
-    const mid    = avg(data.slice(4, 32))  / 255 // mids
-    const treble = avg(data.slice(32, 64)) / 255 // highs
-    // use bass/mid/treble as 0–1 scalars to drive transforms, opacity, etc.
+    const rawBass   = avg(data.slice(0, 4))   / 255
+    const rawMid    = avg(data.slice(4, 32))  / 255
+    const rawTreble = avg(data.slice(32, 64)) / 255
+
+    // Smooth to remove jitter — raw data looks broken without this
+    sBass   = ema(sBass,   rawBass)
+    sMid    = ema(sMid,    rawMid)
+    sTreble = ema(sTreble, rawTreble)
+
+    // sBass/sMid/sTreble: 0–1, smoothed
+    // Beat detection: rawBass > 0.6 AND rawBass > sBass * 1.3 → transient / kick
+    const isBeat = rawBass > 0.6 && rawBass > sBass * 1.3
+
     requestAnimationFrame(tick)
   }
   tick()
@@ -5583,14 +5596,16 @@ import { useEffect, useRef } from 'react'
 import { Audio } from 'expo-av'
 import { useSharedValue } from 'react-native-reanimated'
 
-// Returns a SharedValue<number> in [0, 1] tracking microphone amplitude.
+// Returns a smoothed SharedValue<number> in [0, 1] tracking microphone amplitude.
 // Write from JS thread; read in useAnimatedStyle on UI thread — Reanimated handles the bridge.
-export function useAudioAmplitude(floorDb = -60, intervalMs = 50) {
+// smoothing: EMA α — 0.15 = calm pulse, 0.4 = snappier beat response
+export function useAudioAmplitude(floorDb = -60, intervalMs = 50, smoothing = 0.2) {
   const amplitude = useSharedValue(0)
   const recordingRef = useRef<Audio.Recording | null>(null)
 
   useEffect(() => {
     let active = true
+    let smoothed = 0
 
     async function start() {
       await Audio.requestPermissionsAsync()
@@ -5602,7 +5617,10 @@ export function useAudioAmplitude(floorDb = -60, intervalMs = 50) {
         (status) => {
           if (!active || !status.isRecording || status.metering == null) return
           // dBFS: silence ≈ floorDb, loud ≈ 0dB — normalize to 0–1
-          amplitude.value = Math.max(0, (status.metering - floorDb) / (-floorDb))
+          const raw = Math.max(0, (status.metering - floorDb) / (-floorDb))
+          // EMA smoothing — without this, raw metering is jittery at fast intervals
+          smoothed = smoothed + smoothing * (raw - smoothed)
+          amplitude.value = smoothed
         },
         intervalMs
       )
