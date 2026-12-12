@@ -760,13 +760,55 @@ function Screen() {
 ```
 
 Keyboard-aware input (Reanimated 3 — better than KeyboardAvoidingView):
-```tsx
-import { useAnimatedKeyboard, useAnimatedStyle } from 'react-native-reanimated'
 
+**Full screen layout — scroll content + fixed input bar (most common):**
+
+```tsx
+import Animated, { useAnimatedKeyboard, useAnimatedStyle } from 'react-native-reanimated'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import { colors, spacing } from '@/constants/theme'
+
+// keyboard.height on iOS includes the home-indicator space.
+// Math.max transitions smoothly: safe-area padding → full keyboard height.
+function JournalScreen() {
+  const keyboard = useAnimatedKeyboard()
+  const insets = useSafeAreaInsets()
+
+  const outerStyle = useAnimatedStyle(() => ({
+    paddingBottom: Math.max(keyboard.height.value, insets.bottom),
+  }))
+
+  return (
+    <Animated.View style={[styles.screen, outerStyle]}>
+      <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+        {/* questions / content */}
+      </ScrollView>
+      <View style={styles.inputRow}>
+        <TextInput placeholder="reflect…" style={styles.input} />
+      </View>
+    </Animated.View>
+  )
+}
+
+const styles = StyleSheet.create({
+  screen:    { flex: 1, backgroundColor: colors.background },
+  inputRow:  { paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
+               borderTopWidth: 1, borderTopColor: colors.border },
+  input:     { fontFamily: 'TWKLausanne-400', fontSize: 15, color: colors.text },
+})
+```
+
+**Input-only lift (modal / bottom sheet — no scroll list above):**
+
+```tsx
 function InputBar() {
   const keyboard = useAnimatedKeyboard()
+  const insets = useSafeAreaInsets()
+  // Subtract insets.bottom: bar is already above home indicator via SafeAreaView.
+  // Without this it lifts too far by exactly one home-bar height.
   const style = useAnimatedStyle(() => ({
-    transform: [{ translateY: -keyboard.height.value }],
+    transform: [{ translateY: -(Math.max(0, keyboard.height.value - insets.bottom)) }],
   }))
   return (
     <Animated.View style={[styles.bar, style]}>
@@ -775,6 +817,11 @@ function InputBar() {
   )
 }
 ```
+
+| Pattern | Use when |
+|---------|----------|
+| `paddingBottom` on outer container | Full screen with scroll list above input (default choice) |
+| `translateY` on input bar only | Modal / bottom sheet, no scroll content above |
 
 ---
 
@@ -1181,6 +1228,7 @@ useEffect(() => {
 | Supabase session lost on cold launch | Missing `SecureStoreAdapter` in auth config; ensure `detectSessionInUrl: false` |
 | `window is not defined` | Add `import 'react-native-url-polyfill/auto'` before Supabase import |
 | `KeyboardAvoidingView` glitches on iOS | Replace with `useAnimatedKeyboard()` from Reanimated 3 |
+| `useAnimatedKeyboard` lifts bar too far | `keyboard.height` includes home-indicator space; subtract `insets.bottom` for `translateY` pattern, or use `Math.max(keyboard.height.value, insets.bottom)` for `paddingBottom` pattern |
 | FlatList items all animate on first render | Wrap with `<LayoutAnimationConfig skipEntering>` |
 | `perspective` has no effect in 3D transforms | Move `{ perspective: 1000 }` to FIRST item in transform array |
 | Expo Router typed routes not working | Add `"experiments": { "typedRoutes": true }` to app.json |
