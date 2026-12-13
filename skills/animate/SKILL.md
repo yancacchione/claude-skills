@@ -3680,6 +3680,190 @@ void main() {
 }
 ```
 
+**fBm (fractal Brownian motion) — the core tool for organic generative GLSL:**
+
+fBm sums multiple octaves of noise at increasing frequency and decreasing amplitude. The result looks organic — clouds, terrain, skin texture, hair follicles. Every GLSL scene that reads as "natural" is built on fBm. Combine with domain warping for biological complexity.
+
+```glsl
+// --- Value noise building blocks ---
+
+// Hash: maps any 2D point to a pseudorandom [0,1] scalar (robust, low artifact)
+float hash21(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+// Smooth value noise — bilinear interpolation between hashed corners
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f); // smoothstep — removes visible grid seams
+  return mix(
+    mix(hash21(i),             hash21(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// fBm: sum 5 octaves — frequency doubles, amplitude halves each pass
+// 5 octaves: sweet spot — fewer looks mechanical, more slows GPU
+float fbm(vec2 p) {
+  float value     = 0.0;
+  float amplitude = 0.5;
+  float frequency = 1.0;
+  for (int i = 0; i < 5; i++) {
+    value     += amplitude * noise(p * frequency);
+    frequency *= 2.07;  // slightly > 2.0 breaks up grid artifacts
+    amplitude *= 0.5;
+  }
+  return value; // approximately [0, 1] after 5 octaves
+}
+```
+
+**Using fBm** — warp UV, drive color, animate over time:
+
+```glsl
+void main() {
+  vec2 uv = vUv * 3.0;               // scale controls zoom — higher = tighter pattern
+  float n = fbm(uv + uTime * 0.15);  // animate by translating the noise field
+
+  // Skin/membrane color map — dark base → pale surface, controlled contrast
+  vec3 col = mix(
+    vec3(0.08, 0.04, 0.02),           // dark (melanin layer)
+    vec3(0.90, 0.75, 0.60),           // pale surface
+    smoothstep(0.35, 0.65, n)         // widen range = softer; narrow = harder edge
+  );
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+**Domain warping — fBm fed back into itself:**
+
+Output from fBm is used as input coordinates for the next fBm call. Each layer of warping makes the pattern more twisted. Iquilez's pattern: single warp `q`, then double warp `r` = biological tissue, nebulae, oil on water.
+
+```glsl
+// Single-domain warp (fast, moderately organic)
+float domainWarp1(vec2 p) {
+  vec2 q = vec2(fbm(p + vec2(0.0, 0.0)),
+                fbm(p + vec2(5.2, 1.3)));  // offset seeds MUST differ — same collapses to no warp
+  return fbm(p + 4.0 * q);
+}
+
+// Double-domain warp (more expensive, very organic — biological tissue, nebulae)
+float domainWarp2(vec2 p) {
+  vec2 q = vec2(fbm(p + vec2(0.0, 0.0)),
+                fbm(p + vec2(5.2, 1.3)));
+  vec2 r = vec2(fbm(p + 4.0 * q + vec2(1.7, 9.2)),
+                fbm(p + 4.0 * q + vec2(8.3, 2.8)));
+  return fbm(p + 4.0 * r);
+}
+
+// Animated — time enters only the first warp layer (subtler drift than time in both)
+float domainWarpAnimated(vec2 p, float t) {
+  vec2 q = vec2(fbm(p + vec2(0.0, 0.0) + t * 0.06),
+                fbm(p + vec2(5.2, 1.3) + t * 0.06));
+  vec2 r = vec2(fbm(p + 4.0 * q + vec2(1.7, 9.2)),
+                fbm(p + 4.0 * q + vec2(8.3, 2.8)));
+  return fbm(p + 4.0 * r);
+}
+```
+
+**Complete r3f setup — fullscreen domain warp:**
+
+```tsx
+// Paste the noise/fbm/domainWarpAnimated functions above into the template literal
+const frag = /* glsl */`
+  uniform float uTime;
+  varying vec2 vUv;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1,0)), u.x),
+      mix(hash21(i + vec2(0,1)), hash21(i + vec2(1,1)), u.x), u.y);
+  }
+  float fbm(vec2 p) {
+    float v = 0.0, a = 0.5, fr = 1.0;
+    for (int i = 0; i < 5; i++) { v += a * noise(p * fr); fr *= 2.07; a *= 0.5; }
+    return v;
+  }
+
+  void main() {
+    vec2 p = vUv * 3.0;
+    vec2 q = vec2(fbm(p + uTime * 0.06),
+                  fbm(p + vec2(5.2, 1.3) + uTime * 0.06));
+    vec2 r = vec2(fbm(p + 4.0 * q + vec2(1.7, 9.2)),
+                  fbm(p + 4.0 * q + vec2(8.3, 2.8)));
+    float n = fbm(p + 4.0 * r);
+    // Warm skin/membrane palette — swap colors for different aesthetics
+    vec3 col = mix(vec3(0.0, 0.0, 0.0), vec3(0.85, 0.75, 0.65),
+                   smoothstep(0.35, 0.65, n));
+    gl_FragColor = vec4(col, 1.0);
+  }
+`
+
+function FbmScene() {
+  const ref = useRef<THREE.ShaderMaterial>(null)
+  useFrame(({ clock }) => {
+    if (ref.current) ref.current.uniforms.uTime.value = clock.elapsedTime
+  })
+  return (
+    <mesh>
+      <planeGeometry args={[2, 2]} />
+      <shaderMaterial
+        ref={ref}
+        uniforms={{ uTime: { value: 0 } }}
+        vertexShader={`varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position, 1.0); }`}
+        fragmentShader={frag}
+      />
+    </mesh>
+  )
+}
+```
+
+**Tuning guide — what different settings produce:**
+
+| Scale + warp | Look |
+|---|---|
+| `p * 2.0`, warp `4.0 * q` | Coarse, map-like terrain |
+| `p * 4.0`, warp `4.0 * q` | Tight organic — skin, membrane |
+| `p * 6.0`, warp `2.0 * q` | Fine fibrous — hair follicles, mycelium |
+| `p * 2.0`, warp `6.0 * q` | Heavy warp — fluid streaks, oil on water |
+| `p * 3.0`, double-warp `r` | Biological tissue, nebulae |
+
+**Audio-reactive fBm** — combine with bass input from Web Audio FFT:
+
+```glsl
+uniform float uBass;    // 0–1 smoothed from Web Audio (see Audio-Reactive section)
+uniform float uTime;
+varying vec2 vUv;
+// ... (hash21, noise, fbm from above)
+
+void main() {
+  float warpStrength = 2.0 + uBass * 6.0; // resting state + beat push
+  vec2 q = vec2(fbm(vUv * 3.0 + uTime * 0.06),
+                fbm(vUv * 3.0 + vec2(5.2, 1.3)));
+  float n = fbm(vUv * 3.0 + warpStrength * q);
+  gl_FragColor = vec4(vec3(n), 1.0);
+}
+```
+
+Rules:
+- **Never copy hash functions from random sources** — hash quality varies. `hash21` above is robust and low-artifact
+- **`frequency *= 2.07`**, not `2.0` — exact powers of 2 create visible grid aliasing at high octave counts
+- **Domain warp seed offsets must differ** — `vec2(5.2, 1.3)` and `vec2(0.0, 0.0)` must not match
+- **Performance**: single-warp `fbm(p + 4.0 * q)` is ~3× faster than double-warp — use single for real-time audio-reactive work
+- **On mobile (Skia `RuntimeEffect`)**: reduce to 3 octaves and single-warp — 5 octaves + double-warp is too expensive for 60fps on iPhone
+
+---
+
 **GLSL glitch effects — chromatic aberration, RGB split, scanlines:**
 
 These are the primary tools for a Touch Designer / photobooth / dystopian aesthetic. GPU-side, zero layout cost.
