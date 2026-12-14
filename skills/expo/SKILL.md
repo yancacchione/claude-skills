@@ -522,6 +522,24 @@ const SPRING_CARD    = { damping: 22, stiffness: 180 }  // contemplative — slo
 
 ---
 
+## React Native Skia — Creative Drawing on Mobile
+
+For generative visuals, blur effects, image filters, and GPU-fragment shaders on mobile: use `@shopify/react-native-skia`. It runs the same Skia engine as Chrome — composites into the native view tree with no JS bridge per frame. Distinct from Reanimated 3: Skia handles per-pixel rendering; Reanimated handles layout/transform animation. They work together via `useSharedValueEffect` to bridge Reanimated values into Skia uniforms.
+
+```bash
+npx expo install @shopify/react-native-skia
+```
+
+Requires a development build (not Expo Go). The `/animate` skill has the full reference including:
+- `RuntimeEffect` — SkSL shaders (GLSL-like, runs directly on the GPU)
+- `Canvas`, `Circle`, `Path`, `Paint` — vector drawing
+- `Blur`, `ColorMatrix`, `BlendMode` — image effects
+- Bridging Reanimated `useSharedValue` → Skia `useValue` for animated shaders
+
+Quick install check — if you're doing generative or photobooth-style effects on mobile, add this alongside Reanimated 3. If you only need layout/transform animation, Reanimated 3 alone is sufficient.
+
+---
+
 ## PostHog Analytics (optional)
 
 Add when analytics are needed. Not in the current motamo-app build by default.

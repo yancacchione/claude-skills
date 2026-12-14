@@ -4270,6 +4270,160 @@ Rules:
 - `AudioContext` requires a user gesture to start on most browsers — call `ctx.resume()` inside a click handler if the first beat doesn't register.
 - Combine with the ping-pong feedback loop: use `bass` to drive `uDecay` (louder = slower fade = more trails) and `treble` to drive `uDisplace` (high frequencies = more spatial distortion).
 
+**Iquilez's cosine palette — procedural color generation:**
+
+A compact formula that maps any float `t ∈ [0,1]` to a smooth, looping RGB color. `a + b * cos(2π(c*t + d))` where `a`, `b`, `c`, `d` are `vec3`. Every generative GLSL piece needs a color function — this is the right one. Pairs directly with fBm output, domain warp values, or SDF distances.
+
+```glsl
+// Core function — always include this in generative shaders
+vec3 palette(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
+  return a + b * cos(6.28318 * (c * t + d));
+}
+
+// Presets for Yan's generative work (all derived from iquilezles.org/articles/palettes):
+
+// Warm tech — amber to teal via ivory; pairs with Techno Goosebumps domain warp
+vec3 warmTech(float t)  { return palette(t, vec3(0.5), vec3(0.5), vec3(1.0), vec3(0.00, 0.33, 0.67)); }
+// Neon / phosphor — magenta, cyan, lime; terminal aesthetic
+vec3 neon(float t)      { return palette(t, vec3(0.5), vec3(0.5), vec3(2.0, 1.0, 0.0), vec3(0.50, 0.20, 0.25)); }
+// Skin tones — peach to russet; for biological/goosebumps aesthetic
+vec3 skinTones(float t) { return palette(t, vec3(0.65, 0.40, 0.25), vec3(0.35, 0.25, 0.20), vec3(1.0), vec3(0.0, 0.10, 0.20)); }
+// Ice — white to deep cyan
+vec3 iceBlue(float t)   { return palette(t, vec3(0.6, 0.8, 1.0), vec3(0.4, 0.2, 0.0), vec3(1.0, 1.0, 0.5), vec3(0.0, 0.0, 0.5)); }
+```
+
+Using cosine palette with fBm (the standard pairing):
+
+```glsl
+void main() {
+  vec2 uv = vUv * 3.0;
+  float n = fbm(uv + uTime * 0.12);  // fBm drives palette input — smooth, organic color sweep
+  vec3 col = warmTech(n);
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+With domain warp for a richer result:
+
+```glsl
+void main() {
+  vec2 uv = vUv * 3.0;
+  float n = domainWarpAnimated(uv, uTime);  // domain-warped noise → palette
+  // Offset t by time to cycle colors while keeping the spatial structure
+  vec3 col = skinTones(n + uTime * 0.04);
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+Tuning the `d` (phase) vec3 — per-channel phase offsets control the hue range:
+
+| `d` | Color mood |
+|-----|-----------|
+| `vec3(0.0, 0.33, 0.67)` | Full spectrum (classic rainbow) |
+| `vec3(0.0, 0.10, 0.20)` | Warm analogous (skin, amber, rust) |
+| `vec3(0.5, 0.5, 0.5)` | Monochromatic (single hue, varies brightness) |
+| `vec3(0.5, 0.2, 0.25)` | Neon / complementary pop |
+
+---
+
+**2D SDF (Signed Distance Field) shape primitives:**
+
+An SDF returns the signed distance from a point `p` to the nearest edge of a shape. Negative inside, positive outside, zero on the boundary. Use `smoothstep(-aa, aa, d)` where `aa = fwidth(d)` for 1-pixel anti-aliased rendering. SDFs compose cleanly via min/max combinators and animate naturally — perfect for pores, cells, particles, and biological geometry.
+
+```glsl
+// --- Shape primitives ---
+
+float sdCircle(vec2 p, float r) {
+  return length(p) - r;
+}
+
+float sdBox(vec2 p, vec2 b) {
+  vec2 d = abs(p) - b;
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+
+// Rounded box: shrink box by r, inflate by r — natural rounded corners
+float sdRoundedBox(vec2 p, vec2 b, float r) {
+  return sdBox(p, b - r) - r;
+}
+
+float sdRing(vec2 p, float innerR, float outerR) {
+  return max(length(p) - outerR, innerR - length(p));
+}
+
+// --- Combinators ---
+
+float opUnion(float d1, float d2)     { return min(d1, d2); }
+float opSubtract(float d1, float d2)  { return max(-d1, d2); } // d2 minus d1
+float opIntersect(float d1, float d2) { return max(d1, d2); }
+
+// Smooth union — blends shapes organically; k = blend zone radius (0.05–0.3)
+// Creates metaball / liquid merging behavior — biological blob aesthetic
+float opSmoothUnion(float d1, float d2, float k) {
+  float h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0);
+  return mix(d2, d1, h) - k * h * (1.0 - h);
+}
+
+// --- Rendering ---
+
+// Anti-aliased alpha from any SDF value
+float renderShape(float d) {
+  float aa = fwidth(d); // 1-pixel-wide smooth edge regardless of zoom level
+  return 1.0 - smoothstep(-aa, aa, d);
+}
+```
+
+| Shape | Use in generative work |
+|-------|----------------------|
+| `sdCircle` | Pores, particles, bubbles, pupils |
+| `sdBox` | Cells, pixels, tech panels, hexagons (rotated) |
+| `sdRoundedBox` | Amoeba shapes, soft cells |
+| `sdRing` | Irises, halos, ripples, annular waves |
+| `opSmoothUnion` | Metaballs, biological blob merging, liquid |
+
+**Tiled pore / goosebump pattern** — fBm-disturbed cell grid:
+
+```glsl
+void main() {
+  vec2 uv = (vUv - 0.5) * 2.0; // -1 to 1
+
+  // Distort the tiling coordinates with fBm so the grid isn't uniform
+  vec2 tileUV = uv * 7.0 + fbm(uv * 2.0 + uTime * 0.04) * 0.5;
+  vec2 cell   = fract(tileUV) - 0.5; // local cell coords: -0.5 to 0.5
+
+  // Per-cell radius from hashed fBm — avoids uniform repetition
+  float cellId   = fbm(floor(tileUV) * 0.37 + 0.5);
+  float poreR    = 0.07 + cellId * 0.09;
+  float pore     = sdCircle(cell, poreR);
+  float alpha    = renderShape(pore);
+
+  // Color: warm skin base → dark pore center
+  float n = domainWarp1(uv * 1.5);
+  vec3 col = mix(skinTones(n + uTime * 0.03), vec3(0.03, 0.01, 0.01), alpha);
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+**Morphing between two SDF shapes:**
+
+```glsl
+// Smooth morph: t=0 is fully d1, t=1 is fully d2
+float morphSDF(float d1, float d2, float t) {
+  return mix(d1, d2, t); // interpolating distances warps the shape organically
+}
+
+// In main:
+float t = 0.5 + 0.5 * sin(uTime * 0.8);
+float d = morphSDF(sdCircle(p, 0.3), sdBox(p, vec2(0.22)), t);
+float alpha = renderShape(d);
+```
+
+**Rules:**
+- Always center the primitive at the origin; translate `p` to position: `sdCircle(uv - center, r)`.
+- Never animate from `r = 0.0` on `sdCircle` — it looks mechanical. Use `0.02` as the minimum; pair with opacity fade.
+- `fwidth(d)` requires `dFdx`/`dFdy` — works in any WebGL2 fragment shader. If targeting WebGL1, use `0.002` as a fixed AA width instead.
+- Stack `opSmoothUnion` for metaballs: start with 2–3 circles driven by sin/cos offsets, `k = 0.15–0.25`.
+
 ---
 
 ## Micro-Interaction Patterns
