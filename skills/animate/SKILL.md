@@ -4426,6 +4426,263 @@ float alpha = renderShape(d);
 
 ---
 
+**Voronoi / cellular noise — crack patterns, cells, pores:**
+
+Voronoi returns the distance to the nearest of N randomly-placed points. Pairs naturally with 2D SDFs and fBm to create biological, cracked, or crystalline surface patterns.
+
+```glsl
+// --- Voronoi ---
+
+// Hash a 2D point to a pseudo-random 2D offset in [0,1]
+vec2 hash22(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return fract(sin(p) * 43758.5453);
+}
+
+// Returns x = distance to nearest point, y = id (hash of nearest cell)
+vec2 voronoi(vec2 uv) {
+  vec2 cell = floor(uv);
+  vec2 local = fract(uv);
+  float minDist = 8.0;
+  vec2 minId = vec2(0.0);
+
+  // Check 3×3 neighborhood — nearest point may be in an adjacent cell
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 neighbor = vec2(float(x), float(y));
+      vec2 point = hash22(cell + neighbor); // random point inside this cell
+      point = 0.5 + 0.5 * sin(uTime * 0.6 + 6.28 * point); // animate
+      vec2 diff = neighbor + point - local;
+      float d = dot(diff, diff); // squared distance (avoid sqrt until needed)
+      if (d < minDist) {
+        minDist = d;
+        minId = cell + neighbor;
+      }
+    }
+  }
+
+  return vec2(sqrt(minDist), hash22(minId).x); // .x = dist, .y = cell id [0,1]
+}
+```
+
+Useful derived quantities:
+```glsl
+vec2 v = voronoi(uv * 6.0);
+float dist  = v.x;        // distance to nearest cell center — smooth, [0, ~0.7]
+float id    = v.y;        // unique per-cell float — drive color, radius, timing
+
+// Cell interior: dark center, bright edge
+float cell = smoothstep(0.0, 0.4, dist);  // 0 at center → 1 at edge
+
+// Crack: thin bright line at cell boundary
+float crack = 1.0 - smoothstep(0.0, 0.05, dist);
+```
+
+**Animated cracked-glass / biological skin:**
+
+```glsl
+void main() {
+  vec2 uv = vUv * 4.0;
+
+  // Disturb with fBm so cracks aren't perfectly straight
+  vec2 warpedUV = uv + 0.3 * vec2(fbm(uv + uTime * 0.05), fbm(uv + vec2(5.2, 1.3)));
+  vec2 v = voronoi(warpedUV);
+
+  // Base: skin-tone palette driven by cell id
+  vec3 base = skinTones(v.y + uTime * 0.02);
+
+  // Overlay: dark cracks at cell edges
+  float crack = 1.0 - smoothstep(0.0, 0.08, v.x);
+  vec3 col = mix(base, vec3(0.02, 0.01, 0.01), crack * 0.85);
+
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+**Voronoi + SDF pores (combining both techniques):**
+
+```glsl
+void main() {
+  vec2 uv = (vUv - 0.5) * 2.0;
+
+  // Large-scale Voronoi for cell structure
+  vec2 v = voronoi(uv * 5.0 + fbm(uv + uTime * 0.04) * 0.4);
+
+  // Small SDF circle per cell, radius driven by voronoi id
+  vec2 cellUV = fract(uv * 5.0) - 0.5;
+  float poreR = 0.08 + v.y * 0.10;
+  float pore = renderShape(sdCircle(cellUV, poreR));
+
+  vec3 base = warmTech(v.y);
+  vec3 col = mix(base, vec3(0.02), pore);
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+**Rules:**
+- Always use `dot(diff, diff)` (squared distance) inside the loop; `sqrt` only once on the winner — avoids ~8 unnecessary square roots per pixel.
+- Animate the hash offsets with `sin(uTime + ...)` for fluid cell movement; keep the coefficient < 1.0 or cells visibly teleport.
+- Keep loop to 3×3 (9 neighbors) — sufficient for closest point; 5×5 is only needed for second-nearest-point effects.
+
+---
+
+**Raymarching — 3D shapes in a 2D canvas:**
+
+Raymarching renders a 3D SDF by stepping a ray through space until it's close enough to a surface. No geometry or vertex buffers — the entire 3D scene is defined by a single `sceneSDF(vec3 p)` function.
+
+```glsl
+// --- 3D SDF primitives ---
+
+float sdSphere(vec3 p, float r) {
+  return length(p) - r;
+}
+
+float sdBox3(vec3 p, vec3 b) {
+  vec3 d = abs(p) - b;
+  return length(max(d, 0.0)) + min(max(d.x, max(d.y, d.z)), 0.0);
+}
+
+float sdTorus(vec3 p, vec2 t) { // t.x = major r, t.y = tube r
+  vec2 q = vec2(length(p.xz) - t.x, p.y);
+  return length(q) - t.y;
+}
+
+// 3D smooth union (same as 2D opSmoothUnion)
+float opSmoothUnion3(float d1, float d2, float k) {
+  float h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0);
+  return mix(d2, d1, h) - k * h * (1.0 - h);
+}
+
+// --- Scene ---
+
+float sceneSDF(vec3 p) {
+  // Slowly rotate the whole scene
+  float angle = uTime * 0.3;
+  mat2 rot = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
+  p.xz = rot * p.xz;
+
+  float sphere = sdSphere(p - vec3(0.3, 0.0, 0.0), 0.5);
+  float blob   = sdSphere(p - vec3(-0.3, 0.1 * sin(uTime), 0.0), 0.4);
+  return opSmoothUnion3(sphere, blob, 0.3);
+}
+
+// --- Soft normals (for lighting) ---
+
+vec3 calcNormal(vec3 p) {
+  const float eps = 0.001;
+  return normalize(vec3(
+    sceneSDF(p + vec3(eps, 0, 0)) - sceneSDF(p - vec3(eps, 0, 0)),
+    sceneSDF(p + vec3(0, eps, 0)) - sceneSDF(p - vec3(0, eps, 0)),
+    sceneSDF(p + vec3(0, 0, eps)) - sceneSDF(p - vec3(0, 0, eps))
+  ));
+}
+
+// --- Raymarcher ---
+
+const int MAX_STEPS = 80;
+const float MAX_DIST = 10.0;
+const float HIT_THRESHOLD = 0.001;
+
+float raymarch(vec3 ro, vec3 rd) {
+  float t = 0.0;
+  for (int i = 0; i < MAX_STEPS; i++) {
+    float d = sceneSDF(ro + rd * t);
+    if (d < HIT_THRESHOLD) return t;  // hit
+    if (t > MAX_DIST) break;          // miss
+    t += d;                           // safe step (SDF guarantees no overshoot)
+  }
+  return -1.0; // no hit
+}
+
+// --- Main ---
+
+void main() {
+  vec2 uv = (vUv - 0.5) * 2.0;
+  uv.x *= uResolution.x / uResolution.y; // correct aspect ratio
+
+  // Camera: positioned at z=2, looking at origin
+  vec3 ro = vec3(0.0, 0.0, 2.0);        // ray origin
+  vec3 rd = normalize(vec3(uv, -1.0));  // ray direction
+
+  float t = raymarch(ro, rd);
+
+  vec3 col;
+  if (t > 0.0) {
+    vec3 p = ro + rd * t;
+    vec3 n = calcNormal(p);
+
+    // Simple diffuse + rim lighting
+    vec3 lightDir = normalize(vec3(1.0, 1.5, 2.0));
+    float diff = max(dot(n, lightDir), 0.0);
+    float rim  = 1.0 - max(dot(-rd, n), 0.0);
+
+    // Color: cosine palette driven by normal's y-component + time
+    vec3 baseCol = warmTech(n.y * 0.5 + 0.5 + uTime * 0.05);
+    col = baseCol * (0.2 + 0.8 * diff) + 0.3 * rim * vec3(0.9, 0.7, 0.5);
+  } else {
+    col = vec3(0.0); // background
+  }
+
+  // Gamma correction
+  col = pow(col, vec3(0.4545));
+  gl_FragColor = vec4(col, 1.0);
+}
+```
+
+r3f setup for raymarcher (fullscreen quad):
+```tsx
+// RaymarchScene.tsx
+import { useRef } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import * as THREE from 'three'
+
+const vert = `
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = vec4(position, 1.0); }
+`
+const frag = /* glsl */ `
+  uniform float uTime;
+  uniform vec2 uResolution;
+  varying vec2 vUv;
+  // ... (paste sceneSDF, calcNormal, raymarch, main from above)
+`
+
+export function RaymarchScene() {
+  const matRef = useRef<THREE.ShaderMaterial>(null)
+  const { size } = useThree()
+
+  useFrame(({ clock }) => {
+    if (!matRef.current) return
+    matRef.current.uniforms.uTime.value = clock.getElapsedTime()
+  })
+
+  return (
+    <mesh>
+      <planeGeometry args={[2, 2]} />
+      <shaderMaterial
+        ref={matRef}
+        vertexShader={vert}
+        fragmentShader={frag}
+        uniforms={{
+          uTime: { value: 0 },
+          uResolution: { value: new THREE.Vector2(size.width, size.height) },
+        }}
+      />
+    </mesh>
+  )
+}
+```
+
+**Rules:**
+- `MAX_STEPS = 80` for real-time (60fps). Raise to 128+ for offline renders.
+- Soft normals via central differences (6 SDF calls) are correct — don't use forward differences (3 calls, cheap but inaccurate at edges).
+- Always gamma-correct (`pow(col, vec3(0.4545))`) — without it colors look flat and washed out.
+- `calcNormal` has an eps of `0.001` — if you have very thin features, reduce to `0.0005`; too small causes numerical noise.
+- Always pass `uResolution` and correct aspect with `uv.x *= width/height` — without it the scene is stretched.
+- Keep `sceneSDF` cheap: avoid loops inside it. SDF is called O(MAX_STEPS * pixel_count) times per frame.
+
+---
+
 ## Micro-Interaction Patterns
 
 | Pattern | Best approach | Key values |
