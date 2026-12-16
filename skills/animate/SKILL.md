@@ -4683,6 +4683,160 @@ export function RaymarchScene() {
 
 ---
 
+## Curl Noise — Smooth Organic Flow Fields (GLSL)
+
+Curl noise is a divergence-free vector field derived from the curl of a 3D noise function. Because it has zero divergence (like real fluid), particles moving in a curl field flow smoothly without bunching or dispersing — they trace continuous, looping paths. Essential for biological motion: immune cells, smoke, hair dynamics, pore fields (Techno Goosebumps use case).
+
+The 2D curl of a scalar potential `p(x,y)` is `vec2(dp/dy, -dp/dx)`. Sampling fBm at four offset points and finite-differencing gives the derivative numerically.
+
+```glsl
+// Requires the fbm() function defined in the fBm section above.
+
+// Returns a 2D tangent vector — zero divergence, continuous flow
+vec2 curlNoise(vec2 p, float t) {
+  float eps = 0.001;
+  float n1 = fbm(vec2(p.x,       p.y + eps) + t * 0.1);
+  float n2 = fbm(vec2(p.x,       p.y - eps) + t * 0.1);
+  float n3 = fbm(vec2(p.x + eps, p.y)       + t * 0.1);
+  float n4 = fbm(vec2(p.x - eps, p.y)       + t * 0.1);
+  float dny_dx = (n3 - n4) / (2.0 * eps);
+  float dnx_dy = (n1 - n2) / (2.0 * eps);
+  return vec2(dnx_dy, -dny_dx);
+}
+```
+
+**Particle trails using curl** (ping-pong update pass):
+```glsl
+// In the state update shader — advance each particle by one curl step
+void main() {
+  vec4 state = texture2D(uParticleState, vUv);  // .xy = position (0..1), .zw = velocity
+  vec2 pos   = state.xy;
+
+  vec2 flow = curlNoise(pos * 2.0, uTime);  // scale controls density of flow features
+  pos += flow * 0.004;                       // small step keeps motion smooth
+  pos  = fract(pos);                         // wrap at canvas boundaries
+
+  gl_FragColor = vec4(pos, state.zw);
+}
+```
+
+**Render pass** — draw trails by accumulating low-alpha splats per particle:
+```glsl
+void main() {
+  vec2 pos   = texture2D(uParticleState, vUv).xy;
+  vec2 field = curlNoise(pos * 2.0, uTime);
+  float speed = length(field);               // ~0..1
+
+  vec3 col = warmTech(speed);                // cosine palette — speed → color
+  gl_FragColor = vec4(col, 0.03);            // low alpha → trails accumulate
+}
+```
+
+**Rules:**
+- `eps = 0.001` for smooth gradients. Larger → blocky field; smaller → numerical noise.
+- Scale input coordinates (`pos * 2.0`) to control flow feature size. Smaller multiplier = larger, lazier swirls.
+- Keep the step size small (`0.004` per frame) — large steps skip across field features, losing continuity.
+- Combine: warp `pos` through `domainWarpAnimated()` before passing to `curlNoise` for extra biological complexity.
+- Particle count ≤ 128×128 (16k) for real-time 60fps. For 512×512 state texture, target 30fps or use compute shaders.
+
+---
+
+## r3f Post-Processing — Bloom + Vignette + Film Grain
+
+The finishing layer for generative r3f scenes. `@react-three/postprocessing` wraps `postprocessing` (pmndrs) so all effects compose into a single render pass — no per-effect draw calls, no intermediate framebuffers to manage manually.
+
+```bash
+npm install @react-three/postprocessing postprocessing
+```
+
+```tsx
+// PostProcessingStack.tsx
+import { EffectComposer, Bloom, Vignette, Noise } from '@react-three/postprocessing'
+import { BlendFunction, KernelSize } from 'postprocessing'
+
+export function PostProcessingStack() {
+  return (
+    <EffectComposer>
+      {/* Bloom — glow on luminance threshold; good for GLSL emissive surfaces */}
+      <Bloom
+        luminanceThreshold={0.3}
+        luminanceSmoothing={0.9}
+        intensity={0.8}
+        kernelSize={KernelSize.MEDIUM}
+      />
+      {/* Vignette — dark edges focus attention inward */}
+      <Vignette
+        offset={0.3}
+        darkness={0.6}
+        blendFunction={BlendFunction.NORMAL}
+      />
+      {/* Film grain — adds analogue texture; should be felt, not seen */}
+      <Noise
+        premultiply
+        blendFunction={BlendFunction.ADD}
+        opacity={0.08}
+      />
+    </EffectComposer>
+  )
+}
+```
+
+**Usage — add after scene content inside `<Canvas>`:**
+```tsx
+function GenerativeScene() {
+  return (
+    <Canvas>
+      <RaymarchScene />
+      <PostProcessingStack />  {/* always last */}
+    </Canvas>
+  )
+}
+```
+
+**Chromatic aberration** (RGB split — glitch aesthetic):
+```tsx
+import { ChromaticAberration } from '@react-three/postprocessing'
+import { Vector2 } from 'three'
+
+// Inside EffectComposer, before Bloom:
+<ChromaticAberration
+  offset={new Vector2(0.0025, 0.0025)}
+  radialModulation={false}
+  modulationOffset={0.5}
+/>
+```
+
+**Scanlines** (CRT / phosphor terminal aesthetic):
+```tsx
+import { Scanline } from '@react-three/postprocessing'
+
+<Scanline
+  blendFunction={BlendFunction.OVERLAY}
+  density={1.5}
+  opacity={0.15}
+/>
+```
+
+**Depth of field** (focus blur for 3D raymarched scenes):
+```tsx
+import { DepthOfField } from '@react-three/postprocessing'
+
+<DepthOfField
+  focusDistance={0.0}
+  focalLength={0.02}
+  bokehScale={3}
+/>
+```
+
+**Rules:**
+- `EffectComposer` runs all effects in one multi-pass. Never nest two `EffectComposer` instances.
+- Order: Chromatic Aberration → Bloom → Vignette → Noise. Aberrate first, then glow the split channels.
+- `premultiply` on `Noise` prevents halo artifacts around bright areas.
+- For the Techno Goosebumps biological aesthetic: low grain (`0.08`) + gentle vignette (`offset: 0.3, darkness: 0.5`) + minimal bloom (`intensity: 0.3`). Heavy bloom reads sci-fi; restraint reads organic.
+- `BlendFunction.ADD` on Noise is brighter. `BlendFunction.SCREEN` is gentler. Use `NORMAL` with low opacity for accurate film grain.
+
+---
+
 ## Micro-Interaction Patterns
 
 | Pattern | Best approach | Key values |
