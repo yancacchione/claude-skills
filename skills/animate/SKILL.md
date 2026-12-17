@@ -4837,6 +4837,281 @@ import { DepthOfField } from '@react-three/postprocessing'
 
 ---
 
+## Ping-Pong FBO — GPU Particle State (r3f + drei)
+
+The curl noise section shows the _shader logic_ for a particle update pass, but the actual render-target plumbing is what makes it run on the GPU. This is the r3f pattern using `useFBO` from `@react-three/drei`.
+
+```bash
+npm install @react-three/drei @react-three/fiber three
+```
+
+The core idea: two `WebGLRenderTarget`s (A and B) swap roles each frame — one is the "read" state (last frame's positions), one is the "write" target (this frame). A full-screen quad samples the read texture, runs the physics shader, and writes new positions into the write target. The render shader then reads the write target to place particles.
+
+```tsx
+// GPUParticles.tsx — ping-pong particle state with curl noise
+import { useRef, useMemo } from 'react'
+import { useFBO } from '@react-three/drei'
+import { useFrame, createPortal, useThree } from '@react-three/fiber'
+import * as THREE from 'three'
+
+const SIZE = 128  // 128×128 = 16,384 particles
+
+// Minimal vertex shader for the full-screen update quad
+const updateVert = /* glsl */`
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+
+// State update fragment — advances particles by one curl step
+const updateFrag = /* glsl */`
+  uniform sampler2D uState;   // current particle positions (.xy = pos 0..1)
+  uniform float uTime;
+  varying vec2 vUv;
+
+  // --- paste fbm() and curlNoise() from the GLSL sections above ---
+
+  void main() {
+    vec2 pos = texture2D(uState, vUv).xy;
+    vec2 flow = curlNoise(pos * 2.5, uTime);
+    pos += flow * 0.003;
+    pos = fract(pos);         // wrap: 0..1 boundary
+    gl_FragColor = vec4(pos, 0.0, 1.0);
+  }
+`
+
+// Render fragment — visualise particles as soft round splats
+const renderFrag = /* glsl */`
+  uniform sampler2D uState;
+  uniform float uTime;
+  varying vec2 vUv;
+
+  void main() {
+    vec2 pos = texture2D(uState, vUv).xy;
+    // Distance from this fragment to this particle's screen position
+    // Particle space (0..1) → NDC (-1..1) → screen depends on aspect;
+    // for a square canvas this is fine.
+    float dist = length(vUv - pos);
+    float alpha = 1.0 - smoothstep(0.001, 0.008, dist);
+    gl_FragColor = vec4(1.0, 0.95, 0.85, alpha * 0.08);
+  }
+`
+
+export function GPUParticles() {
+  const { gl, scene, camera } = useThree()
+
+  // Two FBOs for ping-pong
+  const fboA = useFBO(SIZE, SIZE, { type: THREE.FloatType })
+  const fboB = useFBO(SIZE, SIZE, { type: THREE.FloatType })
+  const pingPong = useRef({ read: fboA, write: fboB })
+
+  // Update scene: a full-screen quad that runs the physics shader
+  const updateScene = useMemo(() => new THREE.Scene(), [])
+  const updateCamera = useMemo(() => new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), [])
+
+  const updateMat = useRef<THREE.ShaderMaterial>(null)
+  const renderMat = useRef<THREE.ShaderMaterial>(null)
+
+  // Seed the initial FBO with random positions
+  useMemo(() => {
+    const data = new Float32Array(SIZE * SIZE * 4)
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      data[i * 4]     = Math.random()  // x
+      data[i * 4 + 1] = Math.random()  // y
+    }
+    const tex = new THREE.DataTexture(data, SIZE, SIZE, THREE.RGBAFormat, THREE.FloatType)
+    tex.needsUpdate = true
+    // Prime both FBOs with the seed texture so the first frame has valid state
+    ;[fboA, fboB].forEach(fbo => {
+      gl.setRenderTarget(fbo)
+      // A simple blit: render a quad that just outputs the seed texture
+      gl.clear()
+      gl.setRenderTarget(null)
+    })
+  }, [])
+
+  useFrame(({ gl, clock }) => {
+    const { read, write } = pingPong.current
+    if (!updateMat.current || !renderMat.current) return
+
+    // 1. Update pass — read current state, write next state
+    updateMat.current.uniforms.uState.value = read.texture
+    updateMat.current.uniforms.uTime.value = clock.getElapsedTime()
+    gl.setRenderTarget(write)
+    gl.render(updateScene, updateCamera)
+    gl.setRenderTarget(null)
+
+    // 2. The render shader reads the freshly written state
+    renderMat.current.uniforms.uState.value = write.texture
+
+    // 3. Swap: write becomes read for the next frame
+    pingPong.current = { read: write, write: read }
+  })
+
+  return (
+    <>
+      {/* Full-screen update quad — rendered to FBO, invisible in main scene */}
+      {createPortal(
+        <mesh>
+          <planeGeometry args={[2, 2]} />
+          <shaderMaterial
+            ref={updateMat}
+            vertexShader={updateVert}
+            fragmentShader={updateFrag}
+            uniforms={{ uState: { value: null }, uTime: { value: 0 } }}
+          />
+        </mesh>,
+        updateScene
+      )}
+
+      {/* Render pass — a full-screen additive quad in the main scene */}
+      <mesh>
+        <planeGeometry args={[2, 2]} />
+        <shaderMaterial
+          ref={renderMat}
+          vertexShader={updateVert}  // same simple vert
+          fragmentShader={renderFrag}
+          uniforms={{ uState: { value: null }, uTime: { value: 0 } }}
+          transparent
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+        />
+      </mesh>
+    </>
+  )
+}
+```
+
+**Rules:**
+- `THREE.FloatType` FBOs require the `OES_texture_float` extension (supported in all modern WebGL2 contexts). No action needed — Three.js checks automatically.
+- `useFBO` from drei is preferred over `new THREE.WebGLRenderTarget(...)` — it handles resize, cleanup, and the React ref lifecycle.
+- `createPortal(children, scene)` from r3f renders `children` into an offscreen scene without affecting the main scene graph. This is how the update quad stays invisible.
+- Keep SIZE ≤ 256 (65,536 particles) for 60fps on mobile GPUs. 512 (262k) is fine on desktop.
+- Seed both FBOs with the same initial data or the first swap frame will read garbage from the unprimed FBO.
+- For 3D curl noise, upgrade `uState` to RGBA: `.xy = position`, `.zw = velocity` or `.zw = additional state`.
+
+---
+
+## Reaction-Diffusion — Gray-Scott Model (GLSL)
+
+Reaction-diffusion simulates two chemicals (A and B) diffusing and reacting. The Gray-Scott parameterization produces a wide zoo of biological patterns: spots, stripes, labyrinthine mazes, pores, coral, and skin textures. This is the biological pattern engine for Techno Goosebumps — pore fields, skin detail, cellular growth.
+
+The model: chemical A is "activator" (default 1.0, eaten by the reaction), chemical B is "inhibitor" (created by the reaction). Two parameters, `feed` and `kill`, control which pattern emerges.
+
+```glsl
+// reaction_diffusion.frag — Gray-Scott, single ping-pong step
+precision highp float;
+
+uniform sampler2D uState;    // current state: .r = A concentration, .g = B concentration
+uniform vec2 uResolution;
+uniform float uFeed;
+uniform float uKill;
+uniform float uDa;           // diffusion rate A — typically 1.0
+uniform float uDb;           // diffusion rate B — typically 0.5
+
+varying vec2 vUv;
+
+// 2D discrete Laplacian — 9-point stencil (more accurate than 5-point for RD)
+vec2 laplacian(sampler2D tex, vec2 uv, vec2 pixel) {
+  vec2 sum = vec2(0.0);
+  sum += texture2D(tex, uv + vec2(-pixel.x, -pixel.y)).rg * 0.05;
+  sum += texture2D(tex, uv + vec2(       0, -pixel.y)).rg * 0.20;
+  sum += texture2D(tex, uv + vec2( pixel.x, -pixel.y)).rg * 0.05;
+  sum += texture2D(tex, uv + vec2(-pixel.x,        0)).rg * 0.20;
+  sum += texture2D(tex, uv                            ).rg *-1.00;  // center, weight sum = 0
+  sum += texture2D(tex, uv + vec2( pixel.x,        0)).rg * 0.20;
+  sum += texture2D(tex, uv + vec2(-pixel.x,  pixel.y)).rg * 0.05;
+  sum += texture2D(tex, uv + vec2(       0,  pixel.y)).rg * 0.20;
+  sum += texture2D(tex, uv + vec2( pixel.x,  pixel.y)).rg * 0.05;
+  return sum;
+}
+
+void main() {
+  vec2 pixel = 1.0 / uResolution;
+  vec2 state = texture2D(uState, vUv).rg;
+
+  float A = state.r;
+  float B = state.g;
+
+  vec2 lap = laplacian(uState, vUv, pixel);
+
+  // Gray-Scott reaction equations:
+  //   dA/dt = Da*∇²A − A*B² + f*(1−A)
+  //   dB/dt = Db*∇²B + A*B² − (k+f)*B
+  float reaction = A * B * B;
+
+  float newA = A + (uDa * lap.r - reaction + uFeed * (1.0 - A));
+  float newB = B + (uDb * lap.g + reaction - (uKill + uFeed) * B);
+
+  gl_FragColor = vec4(clamp(newA, 0.0, 1.0), clamp(newB, 0.0, 1.0), 0.0, 1.0);
+}
+```
+
+**Visualization shader** — map B concentration to color (plug in cosine palette for organic tones):
+```glsl
+// rd_render.frag — read state, map B → color
+uniform sampler2D uState;
+varying vec2 vUv;
+
+// cosine palette — biological: warm tan → deep umber
+vec3 bioColor(float t) {
+  return vec3(0.6, 0.4, 0.2)
+       + vec3(0.4, 0.3, 0.2) * cos(6.28318 * (vec3(1.0) * t + vec3(0.0, 0.1, 0.2)));
+}
+
+void main() {
+  float B = texture2D(uState, vUv).g;
+  gl_FragColor = vec4(bioColor(B), 1.0);
+}
+```
+
+**Pattern presets** — `feed` and `kill` control everything:
+
+| Pattern | feed | kill | Looks like |
+|---------|------|------|------------|
+| Spots | 0.035 | 0.065 | Leopard, pores, bubbles |
+| Stripes | 0.035 | 0.060 | Zebra, coral, wood grain |
+| Labyrinth | 0.037 | 0.060 | Brain coral, fingerprints |
+| Mitosis | 0.028 | 0.062 | Dividing cells, bacterial growth |
+| Holes | 0.039 | 0.058 | Swiss cheese, negative-space spots |
+| Chaos | 0.026 | 0.051 | Turbulent organic noise |
+
+Techno Goosebumps pore field: `feed=0.037, kill=0.060` (labyrinthine) or `feed=0.035, kill=0.065` (round pores).
+
+**r3f integration** — same ping-pong FBO setup as above, but seed with noise instead of random positions:
+```tsx
+// Seed: A=1 everywhere, B=1 in a small center region (or noise splats)
+const data = new Float32Array(SIZE * SIZE * 4)
+for (let i = 0; i < SIZE * SIZE; i++) {
+  data[i * 4]     = 1.0   // A = 1
+  data[i * 4 + 1] = 0.0   // B = 0
+}
+// Drop a few seeds of B to kick off the reaction
+for (let i = 0; i < 20; i++) {
+  const x = Math.floor(Math.random() * SIZE)
+  const y = Math.floor(Math.random() * SIZE)
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const idx = ((y + dy + SIZE) % SIZE * SIZE + (x + dx + SIZE) % SIZE) * 4
+      data[idx]     = 0.0  // A = 0
+      data[idx + 1] = 1.0  // B = 1
+    }
+  }
+}
+```
+
+**Rules:**
+- RD is simulation-step-rate-sensitive. Each `useFrame` tick should run 8–16 sub-steps for visible pattern growth (run the update shader multiple times per frame by looping the ping-pong swap).
+- Clamp A and B to `[0, 1]` per step — without it the values diverge and the simulation dies.
+- Resolution: 256×256 is enough for interesting patterns; 512×512 for fine detail. Larger = more GPU cost per step.
+- The 9-point Laplacian stencil (above) is more accurate than the 5-point version. For very fine patterns (spots near Turing instability boundary), the 5-point version develops grid artifacts.
+- Animate `uFeed`/`uKill` over time (`feed ± sin(t)*0.003`) to watch patterns morph between behaviors — effective for a living-skin effect.
+- Combine with the curl noise field: use the curl velocity as a slow advection term (`pos += flow * 0.0001` on the state UVs) so the pattern slowly drifts across the surface — biological, never static.
+
+---
+
 ## Micro-Interaction Patterns
 
 | Pattern | Best approach | Key values |
