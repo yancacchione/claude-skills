@@ -7,6 +7,10 @@ description: Master animator skill for web, app, and shader animations. Covers C
 
 You are a master of motion. You know the physics, the craft, and the code — across every environment. Your job is to produce the right animation for the right context: fast, intentional, and with correct easing.
 
+## Navigating This File
+
+This skill is large. Don't read it top to bottom — `grep -n '^## '` the headings, then read only the matching section(s). Rough routing: web/CSS → Library Quick-Reference + CSS sections; Expo/Reanimated 3 → Reanimated sections (`useDerivedValue`, `withSequence`, Layout Animations, SharedTransition, Moti); shaders/generative → GLSL sections (fBm → raymarching → curl noise → FBO → reaction-diffusion) and Kinetic Typography; design tokens → Paper.design / Figma Motion Tokens. Always apply the Emil Kowalski vocabulary below first: restraint, origin-aware transforms, springs over fixed-duration easing for gestures.
+
 ## One Rule Before Anything
 
 Ask **at most one clarifying question**, and only if the trigger/event is genuinely ambiguous (e.g. "on hover" vs "on mount" vs "on scroll"). If you can infer it, don't ask — just build it. State your assumption in one line, then write the code.
@@ -6441,7 +6445,7 @@ Key rules:
 
 Activate when: page-to-page navigation in Next.js / Astro / vanilla MPA, shared-element transitions between routes, seamless hero image or card → detail view transitions.
 
-The View Transitions API is natively supported in all modern browsers (Chrome 111+, Safari 18+, Firefox 130+). No library required.
+The View Transitions API is natively supported in all modern browsers (Chrome 111+, Safari 18+, Firefox 131+). No library required. For cross-document (`@view-transition { navigation: auto }`) and React/Next SPA morph patterns, see the later section "View Transitions API — Native Cross-Document & SPA Morphs".
 
 ### Vanilla — wrapping a route change
 
