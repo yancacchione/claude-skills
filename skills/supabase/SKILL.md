@@ -546,11 +546,31 @@ CREATE POLICY "public_read" ON books
 -- Service role bypasses all RLS — no policy needed for server-side service-role queries
 ```
 
-RLS debugging tip: use `auth.uid()` in a Supabase SQL editor query to simulate a user's session:
+### RLS performance & correctness rules
+
+- **Wrap `auth.uid()` in a subselect** — `USING ((select auth.uid()) = user_id)`. Postgres then evaluates it once per query (initPlan) instead of once per row. Big win on large tables; same for `auth.jwt()`.
+- **Scope with `TO authenticated`** — `CREATE POLICY ... FOR SELECT TO authenticated USING (...)` skips policy evaluation entirely for `anon` requests.
+- **Index every column a policy filters on** (`CREATE INDEX ON books (user_id);`). An unindexed `user_id` policy means a seq scan per query.
+- **Always give `FOR ALL`/`UPDATE` policies a `WITH CHECK`** — `USING` alone gates which rows can be touched, not what they can be changed to; without `WITH CHECK` a user can reassign `user_id` to someone else.
+- **Views bypass RLS by default** (they run as owner). Create with `WITH (security_invoker = true)` (Postgres 15+) so the caller's policies apply.
+- Never base policies on `user_metadata` from the JWT — users can edit it. Use `app_metadata` or a roles table.
+
 ```sql
--- In Supabase SQL editor: set role and uid to test a policy
-SET request.jwt.claims = '{"sub":"<user-id>","role":"authenticated"}';
-SELECT * FROM books;
+CREATE POLICY "users_modify_own" ON books
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
+
+CREATE INDEX books_user_id_idx ON books (user_id);
+```
+
+RLS debugging tip: simulate a user's session in the Supabase SQL editor. Setting claims alone is not enough — you must also switch role, or you query as `postgres` and RLS is bypassed:
+```sql
+BEGIN;
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claims = '{"sub":"<user-id>","role":"authenticated"}';
+SELECT * FROM books;   -- now evaluated under RLS
+ROLLBACK;
 ```
 
 ---
@@ -971,7 +991,7 @@ function BookmarkButton({ bookId, userId, initialBookmarked }: Props) {
 ## Checklist
 
 - [ ] Service role key has no `NEXT_PUBLIC_` prefix and is never imported in a `'use client'` file
-- [ ] All tables touched by anon key have RLS enabled + policies
+- [ ] All tables touched by anon key have RLS enabled + policies (`(select auth.uid())`, `TO authenticated`, `WITH CHECK`, indexed policy columns; views use `security_invoker`)
 - [ ] Types generated from live schema (`supabase gen types typescript`)
 - [ ] `@supabase/ssr` used for Next.js auth (not deprecated `auth-helpers`)
 - [ ] Middleware calls `getUser()` on every request to refresh sessions
