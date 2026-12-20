@@ -229,6 +229,17 @@ export const supabase = createClient<Database>(
 )
 ```
 
+**Pause token refresh in the background (React Native).** The JS timer behind `autoRefreshToken` keeps ticking (or gets throttled) while the app is backgrounded. Tie it to `AppState` so refresh runs only in the foreground — put this in `lib/supabase.ts` after `createClient`:
+
+```ts
+import { AppState } from 'react-native'
+
+AppState.addEventListener('change', (state) => {
+  if (state === 'active') supabase.auth.startAutoRefresh()
+  else supabase.auth.stopAutoRefresh()
+})
+```
+
 ```ts
 // Auth hook — use once at app root to sync session state
 import { useEffect, useState } from 'react'

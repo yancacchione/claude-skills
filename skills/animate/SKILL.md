@@ -8106,6 +8106,8 @@ function GreenscreenCamera() {
 
 Animating numeric values — scores, counts, live stats, timers.
 
+> See also **Animated Number Counter** below for the rolling-digit variants (Framer, Reanimated, Moti); this section covers tweened/count-up values.
+
 ### Framer Motion digit flip (web — `mode="popLayout"`)
 
 The canonical pattern: each digit is a separate element; `AnimatePresence mode="popLayout"` swaps them without layout shift.
@@ -8920,6 +8922,8 @@ const handleSelectionChange = (index: number) => {
 ## Animated Number Counter
 
 Rolling digit transitions for scores, stats, live data, countdowns. Three approaches for web and native.
+
+> Tweened count-up values (0 → N) live in **Number & Counter Animation** above; this section is for rolling-digit swaps.
 
 ### Framer Motion (web) — `AnimatePresence mode="popLayout"`
 
