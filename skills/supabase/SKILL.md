@@ -421,7 +421,7 @@ await supabase.from('user_progress').upsert(
   { onConflict: 'user_id,book_id' }
 )
 
-// Soft delete (updated_at + is_deleted pattern)
+// Soft delete (deleted_at timestamp — filter `.is('deleted_at', null)` on reads)
 await supabase.from('books')
   .update({ deleted_at: new Date().toISOString() })
   .eq('id', bookId)
@@ -538,21 +538,22 @@ Write RLS policies that mirror the query pattern. The rule: **every table access
 -- Enable RLS on a table
 ALTER TABLE books ENABLE ROW LEVEL SECURITY;
 
+-- Basic shapes (see the performance rules below for the production form:
+-- (select auth.uid()), TO authenticated, WITH CHECK)
+
 -- Users can read their own rows (most common pattern)
 CREATE POLICY "users_read_own" ON books
-  FOR SELECT USING (auth.uid() = user_id);
+  FOR SELECT TO authenticated USING ((select auth.uid()) = user_id);
 
 -- Users can insert rows linked to themselves
 CREATE POLICY "users_insert_own" ON books
-  FOR INSERT WITH CHECK (auth.uid() = user_id);
-
--- Users can update/delete their own rows
-CREATE POLICY "users_modify_own" ON books
-  FOR ALL USING (auth.uid() = user_id);
+  FOR INSERT TO authenticated WITH CHECK ((select auth.uid()) = user_id);
 
 -- Public read (e.g. for a public gallery or motamo prompt feed)
 CREATE POLICY "public_read" ON books
   FOR SELECT USING (is_public = true);
+
+-- Update/delete own rows: see "users_modify_own" below (needs USING + WITH CHECK)
 
 -- Service role bypasses all RLS — no policy needed for server-side service-role queries
 ```
@@ -763,7 +764,11 @@ CREATE TABLE bookmarks (
 ALTER TABLE bookmarks ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "users_own_bookmarks" ON bookmarks
-  FOR ALL USING (auth.uid() = user_id);
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = user_id)
+  WITH CHECK ((select auth.uid()) = user_id);
+
+CREATE INDEX bookmarks_user_id_idx ON bookmarks (user_id);
 ```
 
 ---
@@ -784,8 +789,9 @@ alter table questions
   add column embedding vector(1536); -- 1536 for text-embedding-3-small / ada-002
 
 -- Index for fast approximate nearest-neighbor search
-create index on questions using ivfflat (embedding vector_cosine_ops)
-  with (lists = 100); -- lists ≈ sqrt(row_count); tune for your dataset
+create index on questions using hnsw (embedding vector_cosine_ops);
+-- HNSW: better recall/speed, no training step, fine on an empty table (default choice).
+-- ivfflat alternative (smaller build, needs existing rows): using ivfflat (...) with (lists = 100)
 ```
 
 **Generate embeddings (Edge Function):**
@@ -895,34 +901,40 @@ Call Postgres functions from the client. Use when you need a transaction, comple
 
 ```sql
 -- supabase/migrations/[timestamp]_add_toggle_bookmark.sql
-CREATE OR REPLACE FUNCTION toggle_bookmark(p_book_id uuid, p_user_id uuid)
+CREATE OR REPLACE FUNCTION toggle_bookmark(p_book_id uuid)
 RETURNS json
 LANGUAGE plpgsql
-SECURITY DEFINER  -- runs as the function owner, bypasses RLS for internal logic
+SECURITY DEFINER        -- runs as the function owner, bypasses RLS for internal logic
+SET search_path = ''    -- required for SECURITY DEFINER: blocks search_path hijacking
 AS $$
 DECLARE
+  p_user_id uuid := (select auth.uid());  -- NEVER accept user_id as a parameter on a
+                                          -- SECURITY DEFINER fn: any caller could pass someone else's
   existing_id uuid;
 BEGIN
-  SELECT id INTO existing_id FROM bookmarks
+  IF p_user_id IS NULL THEN RAISE EXCEPTION 'not authenticated'; END IF;
+
+  SELECT id INTO existing_id FROM public.bookmarks
     WHERE book_id = p_book_id AND user_id = p_user_id;
 
   IF existing_id IS NOT NULL THEN
-    DELETE FROM bookmarks WHERE id = existing_id;
+    DELETE FROM public.bookmarks WHERE id = existing_id;
     RETURN json_build_object('bookmarked', false);
   ELSE
-    INSERT INTO bookmarks (book_id, user_id) VALUES (p_book_id, p_user_id);
+    INSERT INTO public.bookmarks (book_id, user_id) VALUES (p_book_id, p_user_id);
     RETURN json_build_object('bookmarked', true);
   END IF;
 END;
 $$;
+
+-- Lock down execution: functions are executable by PUBLIC (incl. anon) by default
+REVOKE EXECUTE ON FUNCTION toggle_bookmark(uuid) FROM public, anon;
+GRANT EXECUTE ON FUNCTION toggle_bookmark(uuid) TO authenticated;
 ```
 
 ```ts
-// Client call — matches the function name exactly
-const { data, error } = await supabase.rpc('toggle_bookmark', {
-  p_book_id: bookId,
-  p_user_id: userId,
-})
+// Client call — matches the function name exactly; identity comes from the JWT, not an argument
+const { data, error } = await supabase.rpc('toggle_bookmark', { p_book_id: bookId })
 // data = { bookmarked: true } or { bookmarked: false }
 ```
 
@@ -946,7 +958,7 @@ import { supabase } from '@/lib/supabase'
 export function useBookmarks(initialBookmarks: string[]) {
   const [bookmarked, setBookmarked] = useState(new Set(initialBookmarks))
 
-  const toggle = useCallback(async (bookId: string, userId: string) => {
+  const toggle = useCallback(async (bookId: string) => {
     const wasBookmarked = bookmarked.has(bookId)
 
     // 1. Update UI immediately
@@ -957,10 +969,7 @@ export function useBookmarks(initialBookmarks: string[]) {
     })
 
     // 2. Persist — rollback on failure
-    const { error } = await supabase.rpc('toggle_bookmark', {
-      p_book_id: bookId,
-      p_user_id: userId,
-    })
+    const { error } = await supabase.rpc('toggle_bookmark', { p_book_id: bookId })
 
     if (error) {
       setBookmarked(prev => {
@@ -982,14 +991,14 @@ export function useBookmarks(initialBookmarks: string[]) {
 import { useOptimistic, useTransition } from 'react'
 import { toggleBookmark } from '@/actions/bookmarks'
 
-function BookmarkButton({ bookId, userId, initialBookmarked }: Props) {
+function BookmarkButton({ bookId, initialBookmarked }: Props) {
   const [optimisticBookmarked, setOptimistic] = useOptimistic(initialBookmarked)
   const [, startTransition] = useTransition()
 
   const handlePress = () => {
     startTransition(async () => {
       setOptimistic(v => !v)       // immediate UI update
-      await toggleBookmark(bookId, userId)  // on error, React reverts
+      await toggleBookmark(bookId)  // server action derives the user from the session; on error, React reverts
     })
   }
 
@@ -1010,4 +1019,5 @@ function BookmarkButton({ bookId, userId, initialBookmarked }: Props) {
 - [ ] RN: `detectSessionInUrl: false` in Supabase client config
 - [ ] RN: `SecureStoreAdapter` (from `expo-secure-store`) passed as `auth.storage` — not bare AsyncStorage, which is unencrypted
 - [ ] RN OAuth: `Linking` listener in root layout to handle auth redirects; redirect URL registered in Supabase dashboard
+- [ ] `SECURITY DEFINER` functions: `SET search_path = ''`, identity from `auth.uid()` (never a user_id param), `REVOKE ... FROM public, anon`
 - [ ] Edge Functions use `SUPABASE_SERVICE_ROLE_KEY` from `Deno.env`, not client-side key

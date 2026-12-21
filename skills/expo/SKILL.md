@@ -686,7 +686,9 @@ export async function checkAndApplyUpdate() {
     const result = await Updates.checkForUpdateAsync()
     if (result.isAvailable) {
       await Updates.fetchUpdateAsync()
-      // Reload when the user next suspends/resumes rather than interrupting them now
+      // reloadAsync restarts the app immediately — only safe from a foreground-return check
+      // (nothing mid-edit). For a gentler flow, skip it and show <UpdateBanner /> instead:
+      // the fetched update is applied on next cold launch anyway.
       await Updates.reloadAsync()
     }
   } catch {
@@ -907,7 +909,7 @@ export const supabase = createClient(
 
 **SecureStore limits:**
 - Max value size: 2048 bytes — for larger values (JWTs with many claims), store a compact reference key and fetch from a secure backend
-- Not available in Expo Go on Android < 6.0 (use `AsyncStorage` fallback)
+- Data persists across app reinstalls on iOS (Keychain) — don't assume a fresh install means a signed-out user; clear on first launch if that matters
 - Key names: lowercase letters, digits, `-`, `_` only — avoid dots or slashes
 
 **On logout — always clear all secure keys:**
@@ -1003,7 +1005,8 @@ import Constants from 'expo-constants'
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,   // shouldShowAlert is deprecated (SDK 53+)
+    shouldShowList: true,
     shouldPlaySound: false,
     shouldSetBadge: true,
   }),
@@ -1045,8 +1048,8 @@ import { useEffect, useRef } from 'react'
 import { router } from 'expo-router'
 
 export default function RootLayout() {
-  const notifListener = useRef<Notifications.EventSubscription>()
-  const responseListener = useRef<Notifications.EventSubscription>()
+  const notifListener = useRef<Notifications.EventSubscription | null>(null)
+  const responseListener = useRef<Notifications.EventSubscription | null>(null)
 
   useEffect(() => {
     // Fires while app is foregrounded
@@ -1089,7 +1092,7 @@ Deno.serve(async (req) => {
 | Gotcha | Fix |
 |--------|-----|
 | Token returns null on simulator | Use a real device or Expo Go on device |
-| Notification doesn't appear in foreground | Set `shouldShowAlert: true` in `setNotificationHandler` |
+| Notification doesn't appear in foreground | Set `shouldShowBanner: true` in `setNotificationHandler` |
 | `projectId` undefined | Add `extra: { eas: { projectId: 'your-id' } }` to `app.json` |
 | Token changes after reinstall | Store `push_token` in a column, re-upsert on each login |
 
