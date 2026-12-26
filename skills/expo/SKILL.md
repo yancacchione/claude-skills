@@ -1247,6 +1247,7 @@ useEffect(() => {
 | Fonts not loading on first render | `SplashScreen.preventAutoHideAsync()` + render background color `<View>` (not null) while loading |
 | `reanimated 2 failed to create a worklet` | Missing Babel plugin — add `react-native-reanimated/plugin` LAST in babel.config.js |
 | Supabase session lost on cold launch | Missing `SecureStoreAdapter` in auth config; ensure `detectSessionInUrl: false` |
+| Supabase auth refresh keeps firing in background | Wire `AppState` to `supabase.auth.startAutoRefresh()` / `stopAutoRefresh()` (see supabase skill, Auth Patterns) |
 | `window is not defined` | Add `import 'react-native-url-polyfill/auto'` before Supabase import |
 | `KeyboardAvoidingView` glitches on iOS | Replace with `useAnimatedKeyboard()` from Reanimated 3 |
 | `useAnimatedKeyboard` lifts bar too far | `keyboard.height` includes home-indicator space; subtract `insets.bottom` for `translateY` pattern, or use `Math.max(keyboard.height.value, insets.bottom)` for `paddingBottom` pattern |

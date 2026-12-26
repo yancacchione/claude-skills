@@ -1018,6 +1018,8 @@ function BookmarkButton({ bookId, initialBookmarked }: Props) {
 - [ ] Storage buckets: public bucket for user-facing assets, private bucket for sensitive docs
 - [ ] RN: `detectSessionInUrl: false` in Supabase client config
 - [ ] RN: `SecureStoreAdapter` (from `expo-secure-store`) passed as `auth.storage` — not bare AsyncStorage, which is unencrypted
+- [ ] RN: `AppState` listener calls `startAutoRefresh()` / `stopAutoRefresh()` so token refresh only runs in the foreground
+- [ ] Realtime channels are removed (`supabase.removeChannel`) in effect cleanup / on blur — no leaked subscriptions
 - [ ] RN OAuth: `Linking` listener in root layout to handle auth redirects; redirect URL registered in Supabase dashboard
 - [ ] `SECURITY DEFINER` functions: `SET search_path = ''`, identity from `auth.uid()` (never a user_id param), `REVOKE ... FROM public, anon`
 - [ ] Edge Functions use `SUPABASE_SERVICE_ROLE_KEY` from `Deno.env`, not client-side key
