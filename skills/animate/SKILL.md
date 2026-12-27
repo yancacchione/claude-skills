@@ -1780,6 +1780,8 @@ gsap.from(chars, { opacity: 0, y: '100%', stagger: 0.03, ease: 'power3.out' })
 
 ### Reanimated 3 (Expo / React Native)
 
+> **Reanimated 4 note (check `package.json` first):** v4 is New-Architecture-only and moves worklet runtime into `react-native-worklets` (Babel plugin becomes `react-native-worklets/plugin`, listed last). The shared-value / `useAnimatedStyle` / `withSpring` API below is unchanged. Differences: `runOnJS(fn)(x)` → `scheduleOnRN(fn, x)` and `runOnUI` → `scheduleOnUI` (both from `react-native-worklets`; the old names are deprecated, not gone, in early 4.x). v4 also adds CSS-style `transitionProperty` / `animationName` props on `Animated.View` for simple state transitions — fine for hover/press tint, but keep shared values + springs for gestures and anything interruptible. If the project is on Reanimated 3 / old arch, use the code below as written.
+
 ```tsx
 import Animated, { useSharedValue, useAnimatedStyle,
   withSpring, withTiming, withSequence, withDelay, withRepeat, withDecay,
